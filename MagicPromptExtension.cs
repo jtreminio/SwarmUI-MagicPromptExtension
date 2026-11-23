@@ -176,6 +176,7 @@ public class MagicPromptExtension : Extension
         T2IPromptHandling.PromptTagPostProcessors["mpresponse"] = ProcessMpresponseTag;
         T2IParamInput.SpecialParameterHandlers.Add(PromptHandler.NormalizeInlinePostFilters);
         RegisterLateParameterHandler();
+        T2IEngine.PreGenerateEvent += PromptHandler.SkipMatchedGeneration;
     }
 
     private static string ProcessMppromptTag(string data, T2IPromptHandling.PromptTagContext context)

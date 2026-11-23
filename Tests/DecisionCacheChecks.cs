@@ -110,21 +110,21 @@ internal static class DecisionCacheChecks
             for (long seed = 42; seed < 52; seed++)
             {
                 T2IParamInput input = new(null);
-                input.Set(T2IParamTypes.Prompt, "<mpprompt:same input>");
+                input.Set(T2IParamTypes.Prompt, seed < 46 ? "<mpprompt:same input> <mpprompt:must never reach provider>" : "<mpprompt:same input>");
                 input.Set(T2IParamTypes.Seed, seed);
                 input.Set(Param<bool>("mpusecache"), useCache);
                 input.Set(Param<bool>("mpdecisionchecks"), true);
                 input.Set(Param<string>("mpmodelid"), Model);
                 input.Set(Param<string>("mpinstructions"), "prompt");
-                try
+                handler.ProcessPrompt(input);
+                if (seed >= 46)
                 {
-                    handler.ProcessPrompt(input);
-                    Check(seed >= 46 && input.Get(T2IParamTypes.Prompt) == $"prompt-{seed}", "Handler replay lost the accepted prompt.");
+                    Check(input.Get(T2IParamTypes.Prompt) == $"prompt-{seed}", "Handler replay lost the accepted prompt.");
                     accepted++;
                 }
-                catch (SwarmReadableErrorException ex) when (ex.Data["SwarmUI.SkipGeneration"] is true)
+                else
                 {
-                    Check(seed < 46, "Handler replay skipped the wrong seed.");
+                    Check((bool?)((JArray)input.ExtraMeta["mp_decisions"])[0]["generation_skipped"] == true, "Handler replay lost the matching decision.");
                     skipped++;
                 }
                 JArray records = (JArray)input.ExtraMeta["mp_decisions"];

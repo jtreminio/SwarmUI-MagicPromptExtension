@@ -12,7 +12,7 @@ To verify per-image Skip If handling against the current SwarmUI engine source b
 MP_TEST_DECISION_BATCH=1 dotnet run --project Tests/PromptTags.csproj -p:UseSwarmEngineSource=true
 ```
 
-This source-linked check intentionally replaces the engine type from the existing binary (compiler warning CS0436). Running the batch check against an older binary without the core `SwarmUI.SkipGeneration` handler fails; rebuild SwarmUI to apply that existing core fix. `MP_TEST_DECISION_CATALOG=1` optionally verifies the public OpenRouter model-list endpoint; it does not call inference or require an API key.
+This source-linked check intentionally replaces the engine type from the existing binary (compiler warning CS0436). The binary-only checks require a SwarmUI build that exposes `PreGenerationEventParams.SkipGeneration()`. `MP_TEST_DECISION_CATALOG=1` optionally verifies the public OpenRouter model-list endpoint; it does not call inference or require an API key.
 
 Run the frontend regression checks:
 

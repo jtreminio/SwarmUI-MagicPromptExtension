@@ -127,16 +127,6 @@ internal static class DecisionChecks
                 throw new Exception($"Unexpected skip result for {type}, {answer}, '{rule}'.");
             if (shouldSkip && ((string)logged[0]["status"] != "ok" || (string)logged[0]["decision"]["id"] != "test"))
                 throw new Exception("A matching decision must remain a successful, attributed observation.");
-            try
-            {
-                PromptHandler.SkipForDecision(match, 0);
-                if (shouldSkip) throw new Exception("The decision match did not stop generation.");
-            }
-            catch (SwarmReadableErrorException ex) when (shouldSkip && ex.Message.Contains("matched Skip If"))
-            {
-                if (ex.Data["SwarmUI.SkipGeneration"] is not true)
-                    throw new Exception("A decision match must be recognizable as a per-generation skip.");
-            }
         }
 
         await Check("noul", true, " YES ", true);
@@ -191,39 +181,49 @@ internal static class DecisionChecks
     private static async Task CheckBatchSkip()
     {
         var session = new Session();
-        using Session.GenClaim claim = session.Claim(gens: 8);
-        int reachedBackendHandoff = 0;
-        var previousPreGenerate = T2IEngine.PreGenerateEvent;
-        Action<T2IParamInput> match = input =>
+        // An unrelated slot already owns a backend wait on this shared claim.
+        using Session.GenClaim claim = session.Claim(gens: 8, backendWaits: 1);
+        int ordinaryErrors = 0;
+        void FailAcceptedSlot(T2IEngine.PreGenerationEventParams args)
         {
-            if (input.Get(T2IParamTypes.Seed) == 1)
-                PromptHandler.SkipForDecision(JObject.Parse("""{"decision":{"title":"Refusal"},"skip_if":"yes"}"""), 0);
-        };
-        T2IParamInput.LateSpecialParameterHandlers.Add(match);
-        T2IEngine.PreGenerateEvent = _ =>
-        {
-            reachedBackendHandoff++;
-            throw new SwarmReadableErrorException("test handoff");
-        };
+            if (args.UserInput.Get(T2IParamTypes.Seed) != 1)
+            {
+                throw new SwarmReadableErrorException("ordinary generation error");
+            }
+        }
+        T2IEngine.PreGenerateEvent += FailAcceptedSlot;
         try
         {
             for (int i = 1; i <= 8; i++)
             {
-                var input = new T2IParamInput(null);
+                T2IParamInput input = new(null);
                 input.Set(T2IParamTypes.Seed, (long)i);
+                if (i == 1)
+                {
+                    DecisionEvaluator.AddMetadata(input, [JObject.Parse("""{"tag_index":0,"decision":{"title":"Refusal"},"skip_if":"yes","generation_skipped":true}""")]);
+                }
                 await T2IEngine.CreateImageTask(input, $"{i}", claim, _ => { }, error =>
                 {
-                    if (error != "test handoff") claim.LocalClaimInterrupt.Cancel();
+                    if (error != "ordinary generation error")
+                    {
+                        throw new Exception($"Unexpected generation error: {error}");
+                    }
+                    ordinaryErrors++;
                 }, false, (_, _) => throw new Exception("The batch fixture must not render media."));
+                if (claim.ShouldCancel || claim.WaitingGenerations != 7 || claim.WaitingBackends != 1 || claim.LiveGens != 0)
+                {
+                    throw new Exception($"Slot {i} changed a sibling's counters or cancelled the batch.");
+                }
             }
-            if (claim.ShouldCancel || reachedBackendHandoff != 7 || claim.WaitingGenerations != 7 || claim.WaitingBackends != 0)
-                throw new Exception("One decision match must skip one claim slot and let all seven other items reach backend handoff.");
+            if (ordinaryErrors != 7)
+            {
+                throw new Exception($"Expected seven ordinary errors and one silent skip, got {ordinaryErrors} errors.");
+            }
         }
         finally
         {
-            T2IEngine.PreGenerateEvent = previousPreGenerate;
-            T2IParamInput.LateSpecialParameterHandlers.Remove(match);
+            T2IEngine.PreGenerateEvent -= FailAcceptedSlot;
         }
-        Console.WriteLine("Verified decision skip preserved the seven remaining slots of a shared batch.");
+        Console.WriteLine("Verified one silent skip, seven ordinary errors and balanced backend waits.");
     }
 }

@@ -206,6 +206,11 @@ public class PromptHandler
 
                 var variables = PromptTagSyntax.GetTagVariables(match.Groups[3].Value, userInput);
                 llmResponse = GetLlmResponse(mppromptContent, userInput, instructionId, effectiveModelId, useCache, i, fullTag, inlinePostFilter, variables, request);
+                if (llmResponse is null)
+                {
+                    // A decision matched. Leave its record for PreGenerateEvent and stop before another LLM call.
+                    return;
+                }
             }
             llmResponses.Add(llmResponse);
             prompt = printResponse
@@ -270,7 +275,10 @@ public class PromptHandler
             error = ex.Message;
         }
 
-        SkipForDecision(decisionMatch, tagIndex);
+        if (decisionMatch is not null)
+        {
+            return null;
+        }
         if (string.IsNullOrEmpty(response))
         {
             return HandleFailedResponse(content, userInput, tagIndex, fullTag, error);
@@ -279,14 +287,14 @@ public class PromptHandler
         return ApplyPostFilter(response, userInput, inlinePostFilter);
     }
 
-    internal static void SkipForDecision(JObject match, int tagIndex)
+    internal static void SkipMatchedGeneration(T2IEngine.PreGenerationEventParams generation)
     {
-        if (match == null) return;
-        string message = $"MagicPrompt: Skipped generation for tag #{tagIndex} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
-        // Swarm's pre-backend handler logs this once and skips just the current batch slot.
-        var skip = new SwarmReadableErrorException(message);
-        skip.Data["SwarmUI.SkipGeneration"] = true;
-        throw skip;
+        if (generation.UserInput.ExtraMeta.TryGetValue("mp_decisions", out object value) && value is JArray records
+            && records.OfType<JObject>().FirstOrDefault(record => (bool?)record["generation_skipped"] == true) is JObject match)
+        {
+            Logs.Info($"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.");
+            generation.SkipGeneration();
+        }
     }
 
     /// <summary>
