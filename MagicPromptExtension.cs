@@ -22,6 +22,8 @@ public class MagicPromptExtension : Extension
     private static T2IRegisteredParam<string> _paramDecisionModelId;
     private static T2IRegisteredParam<string> _paramDecisionQuestion;
 
+    internal static void ClearPromptCache() => _promptCache.Clear();
+
     public override void OnPreInit()
     {
         Logs.Info("MagicPrompt prompt tools started.");

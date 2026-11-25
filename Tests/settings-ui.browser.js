@@ -4,8 +4,47 @@ async page => {
   await page.evaluate(() => localStorage.removeItem('magicprompt_prompt_history'));
   await page.waitForFunction(() => MP.settingsLoaded && document.querySelector('#mp_model_dropdown_trigger'));
   await page.setViewportSize({width:1440,height:1000});
-  await page.locator('#magicprompt_sidebar_settings_link button').click();
+  await page.evaluate(() => {
+    const request = window.genericRequest;
+    window.cacheClears = 0;
+    window.confirm = message => {
+      if (!message.includes('for all users')) throw new Error('Confirmation must explain the shared scope');
+      return Boolean(window.confirmCacheClear);
+    };
+    window.permissions = { hasPermission: id => id !== 'magicprompt_clear_cache' };
+    window.genericRequest = (route, payload, done, depth, fail) => {
+      if (route !== 'ClearMagicPromptCache') return request(route, payload, done, depth, fail);
+      window.cacheClears++;
+      if (window.failCacheClear) fail('Simulated clear failure');
+      else done({success:true});
+    };
+  });
+  const openSettings = page.locator('#magicprompt_sidebar_settings_link button');
+  const clearCache = page.getByRole('button',{name:'Clear cache',exact:true});
+  await openSettings.click();
   await page.locator('#settingsModal.show').waitFor();
+  check(await clearCache.count() === 0,'Clear cache visible without permission');
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.locator('#settingsModal').waitFor({state:'hidden'});
+  await page.waitForFunction(() => document.querySelectorAll('.modal-backdrop').length === 0);
+  await page.evaluate(() => window.permissions = { hasPermission: () => true });
+  await openSettings.click();
+  await page.locator('#settingsModal.show').waitFor();
+  await clearCache.waitFor({timeout:3000});
+  await page.locator('#mpTimeout').fill('95');
+  await clearCache.click();
+  check(await page.evaluate(() => cacheClears === 0),'Dismissing confirmation cleared the cache');
+  await page.evaluate(() => {
+    window.confirmCacheClear = true;
+    window.failCacheClear = true;
+  });
+  await clearCache.click();
+  await page.getByRole('status').filter({hasText:'Simulated clear failure'}).waitFor();
+  await page.evaluate(() => window.failCacheClear = false);
+  await clearCache.click();
+  await page.getByRole('status').filter({hasText:'Cache cleared.'}).waitFor();
+  check(await page.evaluate(() => cacheClears === 2 && testWrites.length === 0),'Clear must run without saving settings');
+  check(await page.locator('#mpTimeout').inputValue() === '95','Clearing the cache discarded draft settings');
   await page.getByRole('tab',{name:'Instructions',exact:true}).click();
   check(await page.getByRole('tabpanel',{name:'Instructions',exact:true}).getByRole('textbox',{name:'Skip If',exact:true}).count()===0,'Skip If leaked into Instructions');
   await page.getByRole('button',{name:'New instruction',exact:true}).click();
@@ -92,5 +131,5 @@ async page => {
   await page.waitForFunction(()=>document.querySelectorAll('.modal-backdrop').length===0);
   check(await page.locator('.modal-backdrop').count()===0,'Final backdrop leak');
   check(await page.evaluate(() => testErrors.length === 0), 'Unexpected UI errors');
-  return {passed:true,checks:'instruction create/edit/cancel, searched preferences, exclusivity, failed save/retry, repeated reopen, history use/append/copy/delete/clear, keyboard, mobile'};
+  return {passed:true,checks:'cache permissions/confirmation/clear/retry, instruction create/edit/cancel, searched preferences, exclusivity, failed save/retry, repeated reopen, history use/append/copy/delete/clear, keyboard, mobile'};
 }

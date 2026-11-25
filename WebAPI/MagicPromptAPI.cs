@@ -21,6 +21,7 @@ public static class MagicPromptPermissions
     public static readonly PermInfo PermReadConfig = Permissions.Register(new("magicprompt_read_config", "Read Configuration", "Allows the user to read configuration settings.", PermissionDefault.POWERUSERS, MagicPromptPermGroup));
     public static readonly PermInfo PermGetModels = Permissions.Register(new("magicprompt_get_models", "Get Models", "Allows the user to retrieve the list of available models.", PermissionDefault.POWERUSERS, MagicPromptPermGroup));
     public static readonly PermInfo PermResetConfig = Permissions.Register(new("magicprompt_reset_config", "Reset Configuration", "Allows the user to reset configuration settings.", PermissionDefault.POWERUSERS, MagicPromptPermGroup));
+    public static readonly PermInfo PermClearCache = Permissions.Register(new("magicprompt_clear_cache", "Clear Cache", "Allows the user to clear shared cached prompt responses and decision results.", PermissionDefault.ADMINS, MagicPromptPermGroup));
     public static readonly PermInfo PermReadStats = Permissions.Register(new("magicprompt_read_stats", "Read Stats", "Allows the user to view shared MagicPrompt model stats.", PermissionDefault.POWERUSERS, MagicPromptPermGroup));
     public static readonly PermInfo PermResetStats = Permissions.Register(new("magicprompt_reset_stats", "Reset Stats", "Allows the user to reset shared stats for a MagicPrompt model.", PermissionDefault.ADMINS, MagicPromptPermGroup));
 }
@@ -36,6 +37,7 @@ public class MagicPromptAPI
         API.RegisterAPICall(SessionSettings.SaveMagicPromptSettings, false, MagicPromptPermissions.PermSaveConfig);
         API.RegisterAPICall(SessionSettings.ChangeMagicPromptModelPreference, false, MagicPromptPermissions.PermSaveConfig);
         API.RegisterAPICall(SessionSettings.ResetMagicPromptSettings, false, MagicPromptPermissions.PermResetConfig);
+        API.RegisterAPICall(ClearMagicPromptCache, false, MagicPromptPermissions.PermClearCache);
         API.RegisterAPICall(LLMAPICalls.GetMagicPromptModels, true, MagicPromptPermissions.PermGetModels);
         API.RegisterAPICall(OpenRouterDecisions.GetMagicPromptDecisionModels, true, MagicPromptPermissions.PermGetModels);
         API.RegisterAPICall(GetMagicPromptStats, false, MagicPromptPermissions.PermReadStats);
@@ -51,6 +53,12 @@ public class MagicPromptAPI
             new HtmlString("To use OpenRouter models in MagicPrompt, you must set your OpenRouter API key. OpenRouter gives you access to many different models through a single API."));
         RegisterApiKeyIfNeeded("openaiapi_local", "openaiapi", "OpenAI API (Local)", "#",
             new HtmlString("For connecting to local servers that implement the OpenAI API schema (like LM Studio, text-generation-webui, or LocalAI). You may need to provide API keys or connection details depending on your local setup."));
+    }
+
+    public static Task<JObject> ClearMagicPromptCache()
+    {
+        MagicPromptExtension.ClearPromptCache();
+        return Task.FromResult(new JObject { ["success"] = true });
     }
 
     public static Task<JObject> GetMagicPromptStats() => StatsResponse(ModelStats.Read);

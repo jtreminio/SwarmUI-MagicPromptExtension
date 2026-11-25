@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using Hartsy.Extensions.MagicPromptExtension;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
@@ -46,6 +47,7 @@ internal static class ModelStatsChecks
             await CheckStoreFailures(provider, baseUrl);
             CheckPersistence(oldHistory);
             CheckPermissions();
+            await CheckClearCacheRoute();
             await CheckPromptModelPreferences();
             Console.WriteLine("MagicPrompt model stats storage, transport, tags, decision outcomes, resets, and API checks passed.");
         }
@@ -561,6 +563,19 @@ internal static class ModelStatsChecks
         PermInfo reset = API.APIHandlers["resetmagicpromptstats"].Permission;
         Check(read.ID != reset.ID && reset.Default == PermissionDefault.ADMINS,
             "Resetting shared counters must use its own permission, defaulting to administrators.");
+    }
+
+    private static async Task CheckClearCacheRoute()
+    {
+        APICall route = API.APIHandlers["clearmagicpromptcache"];
+        Check(route.Permission.ID == "magicprompt_clear_cache" && route.Permission.Default == PermissionDefault.ADMINS,
+            "Clearing the shared cache must use its own permission, defaulting to administrators.");
+        PromptCache cache = (PromptCache)typeof(MagicPromptExtension)
+            .GetField("_promptCache", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        string Fetch(string result) => cache.GetOrCreate("route-test", "instructions", "test/model", "", () => result, 1000, out _);
+        Check(Fetch("cached") == "cached" && Fetch("fresh") == "cached", "The test response must be cached before calling the route.");
+        Check((bool)(await route.Call(null, null, null, []))["success"] && Fetch("fresh") == "fresh",
+            "The registered route must evict cached responses from the cache used by generation.");
     }
 
     private static async Task CheckPromptModelPreferences()

@@ -12,6 +12,7 @@ public class PromptCache
     private readonly Dictionary<CacheKey, int> _attemptCounts = new();
     private readonly Dictionary<CacheKey, int> _activeCallers = new();
     private readonly object _lock = new();
+    private long _generation;
 
     private readonly int _maxSize;
     private const int DefaultTimeoutMs = 90_000;
@@ -46,7 +47,10 @@ public class PromptCache
     }
 
     /// <summary>A null seed represents normal cache mode, which reuses responses across image seeds.</summary>
-    private readonly record struct CacheKey(string Prompt, string Instructions, string ModelId, string Backend, string Thinking, long? Seed, string DecisionIdentity);
+    private readonly record struct CacheKey(string Prompt, string Instructions, string ModelId, string Backend, string Thinking, long? Seed, string DecisionIdentity)
+    {
+        internal long Generation { get; init; }
+    }
 
     public PromptCache(int maxSize = 1000)
     {
@@ -85,7 +89,6 @@ public class PromptCache
     internal Response GetOrCreateResponse(string prompt, string instructionId, string modelId, string thinking, string backend, long seed, bool useCache, Func<Response> createValue, int timeoutMs, CancellationToken cancellationToken, out string error, string decisionIdentity = null)
     {
         var cacheKey = BuildCacheKey(prompt, instructionId, modelId, backend, thinking, useCache ? null : seed);
-        cacheKey = cacheKey with { DecisionIdentity = decisionIdentity };
         var effectiveTimeout = timeoutMs > 0 ? timeoutMs : DefaultTimeoutMs;
         error = null;
 
@@ -93,6 +96,7 @@ public class PromptCache
 
         lock (_lock)
         {
+            cacheKey = cacheKey with { DecisionIdentity = decisionIdentity, Generation = _generation };
             if (TryGetFromCacheLocked(cacheKey, out var cachedResult))
             {
                 return cachedResult;
@@ -196,7 +200,7 @@ public class PromptCache
                 {
                     if (result != null)
                     {
-                        if (result.Cacheable) AddToCacheLocked(cacheKey, result);
+                        if (result.Cacheable && cacheKey.Generation == _generation) AddToCacheLocked(cacheKey, result);
                         _attemptCounts.Remove(cacheKey);
                     }
 
@@ -236,17 +240,11 @@ public class PromptCache
     {
         lock (_lock)
         {
+            // Let existing callers finish together while new callers use a fresh cache identity.
+            _generation++;
             _cache.Clear();
             _accessOrder.Clear();
             _cacheNodes.Clear();
-            _attemptCounts.Clear();
-            _activeCallers.Clear();
-
-            foreach (var tcs in _pendingRequests.Values)
-            {
-                tcs.TrySetCanceled();
-            }
-            _pendingRequests.Clear();
         }
     }
 
@@ -366,18 +364,6 @@ public class PromptCache
         {
             Logs.Debug("MagicPromptExtension.PromptCache: cache wait cancelled by Swarm interrupt");
             throw;
-        }
-        catch (OperationCanceledException)
-        {
-            Logs.Debug("MagicPromptExtension.PromptCache: pending request was cancelled");
-            error = "The in-flight LLM request was cancelled";
-            return null;
-        }
-        catch (AggregateException ex) when (ex.InnerException is OperationCanceledException)
-        {
-            Logs.Debug("MagicPromptExtension.PromptCache: pending request was cancelled");
-            error = "The in-flight LLM request was cancelled";
-            return null;
         }
         catch (Exception ex)
         {

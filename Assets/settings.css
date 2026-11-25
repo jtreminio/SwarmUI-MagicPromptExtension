@@ -19,8 +19,8 @@
 .mp-settings .form-control::placeholder { color: var(--text); opacity: .5; }
 .mp-settings :focus-visible { outline: 2px solid var(--emphasis); outline-offset: 2px; }
 .mp-settings .mp-timeout { max-width: 230px; }
-.mp-settings .mp-key-note { margin-top: 1.5rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: 6px; }
-.mp-settings .mp-key-note .mp-muted { margin-bottom: .6rem; }
+.mp-settings .mp-settings-note { margin-top: 1.5rem; padding: 1rem; border: 1px solid var(--border-color); border-radius: 6px; }
+.mp-settings .mp-settings-note .mp-muted { margin-bottom: .6rem; }
 .mp-settings .basic-button { padding: .45rem .8rem; white-space: nowrap; border-radius: 5px; }
 .mp-settings .mp-primary { background: var(--emphasis); color: var(--emphasis-text, #171721); border-color: var(--emphasis); }
 .mp-settings .mp-danger { color: var(--danger-color, #e78383); }

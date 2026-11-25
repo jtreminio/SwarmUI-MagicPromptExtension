@@ -597,7 +597,8 @@ function initSettingsModal() {
             <label class="mp-field" for="mpBackend">Provider<select id="mpBackend" class="form-select"><option value="openrouter">OpenRouter</option><option value="openaiapi">OpenAI-compatible API (local)</option></select></label>
             <label class="mp-field" for="mpBaseUrl" id="mpBaseUrlField">Server URL<input class="form-control" id="mpBaseUrl" type="url" placeholder="http://localhost:1234"></label>
             <label class="mp-field mp-timeout" for="mpTimeout">Timeout (seconds)<input class="form-control" id="mpTimeout" type="number" min="1" max="3600" step="1"></label>
-            <div class="mp-key-note"><strong>API keys</strong><p class="mp-muted">Manage provider keys in SwarmUI’s User settings.</p><button type="button" class="basic-button" id="mpApiKeys">Open API keys</button></div>
+            <div class="mp-settings-note"><strong>API keys</strong><p class="mp-muted">Manage provider keys in SwarmUI’s User settings.</p><button type="button" class="basic-button" id="mpApiKeys">Open API keys</button></div>
+            <div class="mp-settings-note" id="mpCacheControls" hidden><strong>Prompt cache</strong><p class="mp-muted">Clear cached prompt responses and decision results for all users.</p><button type="button" class="basic-button" id="mpClearCache">Clear cache</button></div>
           </section>
           <section id="mpPanelModels" role="tabpanel" aria-labelledby="mpTabModels" hidden>
             <div class="mp-section-heading"><div><h6>Model preferences</h6><p class="mp-muted">Favorites appear first. Blocked models stay out of the model list.</p></div><button type="button" class="basic-button" id="mpRefreshModels">Refresh</button></div>
@@ -716,6 +717,7 @@ function initSettingsModal() {
     document.getElementById('mpRefreshModels').addEventListener('click', () => { mpCaptureProvider(); fetchModels().catch(() => {}); });
     document.getElementById('mpRefreshDecisionModels').addEventListener('click', () => fetchModels(mpDecisionModelSettings()).catch(() => {}));
     document.getElementById('mpSaveSettings').addEventListener('click', saveSettings);
+    document.getElementById('mpClearCache').addEventListener('click', mpClearCache);
     document.getElementById('mpApiKeys').addEventListener('click', () => {
         modal.addEventListener('hidden.bs.modal', () => {
             document.getElementById('usersettingstabbutton')?.click();
@@ -1054,6 +1056,7 @@ async function showSettingsModal() {
     mpEditingDecision = mpSettingsDraft.decisions.questions[0]?.id || null;
     document.getElementById('mpDecisionSearch').value = '';
     mpRenderDecisionList(); mpRenderDecisionEditor();
+    document.getElementById('mpCacheControls').hidden = typeof permissions !== 'undefined' && !permissions.hasPermission('magicprompt_clear_cache');
     mpSelectSettingsTab('Provider'); mpSettingsStatus('Changes apply when you save.');
     mpSettingsOpening = true; mpSettingsCloseQueued = false;
     (bootstrap.Modal.getInstance(modal) || new bootstrap.Modal(modal)).show();
@@ -1062,6 +1065,22 @@ async function showSettingsModal() {
 function closeSettingsModal() {
     if (mpSettingsOpening) { mpSettingsCloseQueued = true; return; }
     bootstrap.Modal.getInstance(document.getElementById('settingsModal'))?.hide();
+}
+
+async function mpClearCache(event) {
+    const button = event.currentTarget;
+    if (button.disabled || !confirm('Clear cached prompt responses and decision results for all users?')) return;
+    const draft = mpSettingsDraft;
+    button.disabled = true;
+    mpSettingsStatus('Clearing cache…');
+    try {
+        await mpRequest('ClearMagicPromptCache');
+        if (draft === mpSettingsDraft && !mpSettingsBusy) mpSettingsStatus('Cache cleared.');
+    }
+    catch (error) {
+        if (draft === mpSettingsDraft && !mpSettingsBusy) mpSettingsStatus(`Could not clear cache: ${error.message}`, true);
+    }
+    finally { button.disabled = false; }
 }
 
 async function saveSettings() {

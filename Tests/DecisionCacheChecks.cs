@@ -41,7 +41,8 @@ internal static class DecisionCacheChecks
             await CheckBatchReplay(selection);
             CheckIdentityAndRecovery(selection);
             await CheckConcurrentReplay(selection);
-            Console.WriteLine("Decision cache checks passed: ten seeds replay six prompts/four skips, invalidation, isolation, recovery, cancellation, eviction and concurrent reuse.");
+            await CheckConcurrentReplay(selection, clearWhilePending: true);
+            Console.WriteLine("Decision cache checks passed: ten seeds replay six prompts/four skips, invalidation, isolation, recovery, cancellation, eviction, concurrent reuse and clearing during active requests.");
         }
         finally
         {
@@ -232,7 +233,7 @@ internal static class DecisionCacheChecks
         Check(attempts == 2 && retried.DecisionsForTag(0).Length == 1, "An empty provider response must retry before caching the evaluated response.");
     }
 
-    private static async Task CheckConcurrentReplay(DecisionEvaluator.Selection selection)
+    private static async Task CheckConcurrentReplay(DecisionEvaluator.Selection selection, bool clearWhilePending = false)
     {
         PromptCache cache = new();
         TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -266,11 +267,27 @@ internal static class DecisionCacheChecks
                     if (debug.Messages.Any(message => message.Sequence > sequence && message.Message.Contains("another thread is already fetching"))) break;
                 await Task.Delay(10, deadline.Token);
             }
+            if (clearWhilePending)
+            {
+                cache.Clear();
+                PromptCache.Response fresh = Fetch(cache, selection, 42, () =>
+                {
+                    Interlocked.Increment(ref calls);
+                    return Evaluate(43, selection, (_, _) => Answer(false));
+                });
+                Check(fresh.Text == "prompt-43", "A request after clearing must fetch a fresh response.");
+            }
         }
         finally { release.TrySetResult(); }
         PromptCache.Response[] results = await Task.WhenAll(owner, waiter).WaitAsync(TimeSpan.FromSeconds(5));
-        Check(calls == 1 && results.All(result => (bool)result.DecisionsForTag(0)[0]["generation_skipped"]),
+        Check(calls == (clearWhilePending ? 2 : 1)
+            && results.All(result => result != null && (bool)result.DecisionsForTag(0)[0]["generation_skipped"]),
             "Concurrent callers must share one completed response/decision and both replay its skip.");
+        if (clearWhilePending)
+        {
+            PromptCache.Response cached = Fetch(cache, selection, 42, () => throw new Exception("Expected a cache hit."));
+            Check(cached?.Text == "prompt-43", "A request started before clearing must not replace a fresh entry.");
+        }
     }
 
     private static void Check(bool condition, string message)
