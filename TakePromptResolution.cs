@@ -58,13 +58,12 @@ public partial class PromptHandler
         bool disableLlm = input.Get(_paramDisableLlmRequest, false);
         input.ExtraMeta[TakeSettersKey] = new TakeVariables(document.Token, variables);
         PromptRequest request = null;
-        string ReadInstruction(string options)
+        string ReadInstruction(string instructionId)
         {
             if (disableLlm)
             {
                 return "";
             }
-            ParsePreData(options, null, out string instructionId, out _, out _, out _);
             return InstructionResolver.Resolve(input, instructionId, _paramInstructions, new Dictionary<string, string>());
         }
         string selected = document.Select(audio, variables, responses,
@@ -85,7 +84,7 @@ public partial class PromptHandler
         var occurrence = new Dictionary<int, int>();
         foreach (Match match in matches)
         {
-            string content = PromptTagSyntax.DecodeParsedPrompt(match.Groups[3].Value, input, restoreLiteralBrackets: false);
+            string content = PromptTagSyntax.DecodeParsedPrompt(match.Groups[2].Value, input, restoreLiteralBrackets: false);
             Match number = contentPrefix.Match(content);
             if (!number.Success)
             {
@@ -143,14 +142,12 @@ public partial class PromptHandler
                 return null;
             }
             var (match, content, parsedInput) = resolvedCall.Value;
-            var options = PromptTagOptions.Parse(PromptTagSyntax.DecodeParsedPrompt(match.Groups[1].Value, parsedInput));
-            ParsePreData(options.Positional, match.Groups[2].Success ? match.Groups[2].Value : null,
-                out string instructionId, out string modelSpec, out _, out string inlinePostFilter);
+            var options = PromptTagSyntax.ReadOptions(match.Groups[1].Value, parsedInput);
             content = MpresponseRegex.Replace(content, reference => ResolveReference(reference, index));
             content = PromptTagSyntax.RestoreLiteralBrackets(content, parsedInput);
             if (disableLlm)
             {
-                response = ApplyPostFilter(content, input, inlinePostFilter);
+                response = ApplyPostFilter(content, input, options.InlineFilter);
             }
             else
             {
@@ -158,10 +155,10 @@ public partial class PromptHandler
                 {
                     throw new SwarmReadableErrorException("MagicPrompt Phone Home permission is required to resolve the take's LLM prompts.");
                 }
-                var tagModel = ResolveModel(modelSpec, input) ?? model;
+                var tagModel = ResolveModel(options.Model, input) ?? model;
                 request ??= PrepareRequest(input);
-                var tagVariables = PromptTagSyntax.GetTagVariables(match.Groups[3].Value, parsedInput);
-                response = GetLlmResponse(content, input, instructionId, tagModel, useCache, index, match.Value, inlinePostFilter, tagVariables, request);
+                var tagVariables = PromptTagSyntax.GetTagVariables(match.Groups[2].Value, parsedInput);
+                response = GetLlmResponse(content, input, options.Instruction, tagModel, useCache, index, match.Value, options.InlineFilter, tagVariables, request);
                 if (response is null)
                 {
                     throw new SwarmReadableErrorException($"MagicPrompt skipped this take because a decision matched tag #{index}.");
@@ -201,7 +198,7 @@ public partial class PromptHandler
                 {
                     return null;
                 }
-                string parsedContent = PromptTagSyntax.DecodeParsedPrompt(parsedCall.Groups[3].Value, callInput, restoreLiteralBrackets: false);
+                string parsedContent = PromptTagSyntax.DecodeParsedPrompt(parsedCall.Groups[2].Value, callInput, restoreLiteralBrackets: false);
                 call = (parsedCall, parsedContent.Replace(document.PromptNumber(index), ""), callInput);
                 calls.Add(index, call);
             }
@@ -257,9 +254,8 @@ public partial class PromptHandler
             {
                 return PromptTagSyntax.RestoreLiteralBrackets(calls[index].Content, input);
             }
-            var options = PromptTagOptions.Parse(PromptTagSyntax.DecodeParsedPrompt(match.Groups[1].Value, input));
-            ParsePreData(options.Positional, null, out _, out _, out bool printResponse, out _);
-            return printResponse ? ProtectResolvedText(responses[index].Trim()) : "";
+            var options = PromptTagSyntax.ReadOptions(match.Groups[1].Value, input);
+            return options.Print ? ProtectResolvedText(responses[index].Trim()) : "";
         });
         prompt = stripTags && responses.Count == 0 ? StripMpresponseTags(prompt)
             : MpresponseRegex.Replace(prompt, reference => ProtectResolvedText(ResolveReference(reference, int.MaxValue)));

@@ -25,11 +25,14 @@ internal static class PromptInspectorChecks
         Check((int)variable["depth"] == 1, "variable in repaired prompt");
         var header = PromptInspector.Inspect("<repeat[<var:count>]:<wc:folder/name>>");
         Check(!header["issues"].Any() && header["pieces"].Any(p => (string)p["name"] == "var" && (int)p["depth"] == 1), "nested header source range");
+        var filters = PromptInspector.Inspect("""<mpprompt[Describe]|"\","<var:literal>":ok>""");
+        Check(!filters["issues"].Any() && !filters["pieces"].Any(p => (string)p["name"] == "var"), "filter text stays literal");
         var unfinished = PromptInspector.Inspect("<mpprompt:" + string.Concat(Enumerable.Repeat("<var:", 300)));
         Check(unfinished["issues"].Count() == 301, "deeply nested incomplete paste");
-        foreach (string valid in new[] { "<mpprompt:>:( <8)>", @"<mpprompt:literal \> here>", "<mpprompt[; tone=\"a > b\"]:ok>", "<setvar[x,false]:<wc:folder/name>>", "a > b", "<mporiginal>" })
+        foreach (string valid in new[] { "<mpprompt[Explicit;mplength=100]|model=upstage/solar-mini-4-5;print=false:ok>",
+            "<mpprompt|print=true;model=\"local:8b\":ok>", "<mpprompt:>:( <8)>", @"<mpprompt:literal \> here>", "<mpprompt[; tone=\"a > b\"]:ok>", "<setvar[x,false]:<wc:folder/name>>", "a > b", "<mporiginal>" })
             Check(!PromptInspector.Inspect(valid)["issues"].Any(), valid);
-        foreach (string broken in new[] { "<mpprompt:x", "<setvar[x]:<wc:foo>", "<var:x>>", "<repeat[<var:count]:hello>", "<mpprompt[bad:xx>", "<mpprompt[; x=]:ok>", "</mpprompt>" })
+        foreach (string broken in new[] { "<mpprompt|print=maybe:x>", "<mpprompt|mode=x:y>", "<mpprompt:x", "<setvar[x]:<wc:foo>", "<var:x>>", "<repeat[<var:count]:hello>", "<mpprompt[bad:xx>", "<mpprompt[; x=]:ok>", "</mpprompt>" })
             Check(PromptInspector.Inspect(broken)["issues"].Any(), broken);
     }
 }

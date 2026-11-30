@@ -55,20 +55,18 @@ test('semicolon suggests unique variables from the selected instruction by title
     assert.deepEqual(complete('<mpprompt[Other; ').map(row => row.clean), ['subject=']);
 });
 
-test('blank instruction and suppression-only forms use the global instruction', () => {
+test('blank instruction uses the Generate instruction', () => {
     const { complete, elements } = setup();
-    for (const header of ['', 'false', ', model-first', '|model-first']) {
-        assert.deepEqual(complete(`<mpprompt[${header}; `).map(row => row.clean), ['mplength=', 'tone=']);
-    }
+    assert.deepEqual(complete('<mpprompt[; ').map(row => row.clean), ['mplength=', 'tone=']);
     elements.input_mpinstructions.value = 'prompt';
     assert.deepEqual(complete('<mpprompt[; ').map(row => row.clean), ['base_length=']);
 });
 
 test('variable completion filters names, omits assigned variables, and preserves following values', () => {
     const { complete } = setup();
-    const before = 'prefix <mpprompt[Describe, model-first, false; tone="dark; cinematic"; MP';
+    const before = 'prefix <mpprompt[Describe; tone="dark; cinematic"; MP';
     assert.deepEqual(complete(before).map(row => row.name), [
-        '<mpprompt[Describe, model-first, false; tone="dark; cinematic"; mplength='
+        '<mpprompt[Describe; tone="dark; cinematic"; mplength='
     ]);
     assert.equal(complete('<mpprompt[Describe; mp', '=100]:forest>')[0].name, '<mpprompt[Describe; mplength');
     assert.deepEqual(complete('<mpprompt[Describe; mplength=100; tone="dark"; '), []);
@@ -82,12 +80,55 @@ test('quoted values handle delimiters and escapes without suggesting names insid
     assert.equal(complete('<mpprompt[Describe; tone="say \\"hi\\"; [forest] >"; mp')[0].clean, 'mplength=');
 });
 
-test('model completion retains dropdown order and an existing semicolon', () => {
+test('pipe suggests remaining options for explicit and UI-selected instructions', () => {
     const { complete } = setup();
-    assert.deepEqual(complete('<mpprompt[Describe, model').map(row => row.name), [
-        '<mpprompt[Describe, model-first]:', '<mpprompt[Describe, model-second]:'
-    ]);
-    assert.equal(complete('<mpprompt[Describe, model-f', '; mplength=100]:forest>')[0].name, '<mpprompt[Describe, model-first');
+    for (const tag of ['<mpprompt', '<mpprompt[Describe]', '<mpprompt[;tone=<repeat[2]:blue>]', '<mpprompt[Describe;tone="a]|b"]']) {
+        assert.deepEqual(complete(tag + '|').map(row => row.clean), ['model=', 'print=']);
+        assert.deepEqual(complete(tag + '|print=false;mo').map(row => row.clean), ['model=']);
+    }
+    assert.equal(complete('<mpprompt|pr', '=false:body>')[0].name, '<mpprompt|print');
+    assert.deepEqual(complete('<mpprompt|model=model-first;print=').map(row => row.clean), ['true', 'false']);
+    assert.equal(complete('<mpprompt|print=f', ':body>')[0].name, '<mpprompt|print=false');
+    assert.deepEqual(complete('<mpprompt|model="id:free";print=false;'), []);
+    assert.deepEqual(complete('<mpprompt|print=false:body;'), ['standard completion']);
+    assert.deepEqual(complete('<mpprompt|":;>=foo";pr').map(row => row.clean), ['print=']);
+});
+
+test('quoted tag openers and literal backslashes in filters preserve the active header', () => {
+    const { complete } = setup();
+    for (const literal of ['<mpprompt', '<mpprompt|print=', '<mpprompt[Other;']) {
+        const head = `<mpprompt[Describe;tone="${literal}"`;
+        assert.deepEqual(complete(head + ';').map(row => row.clean), ['mplength=']);
+        assert.deepEqual(complete(head + ']|').map(row => row.clean), ['model=', 'print=']);
+        assert.deepEqual(complete(head + ']:body>'), ['standard completion']);
+    }
+    assert.deepEqual(complete(String.raw`<mpprompt|"\", "x=y";pr`).map(row => row.clean), ['print=']);
+});
+
+test('pipe completions preserve the part of the token after the caret', () => {
+    const { complete } = setup();
+    for (const [before, after, expected] of [
+        ['<mpprompt[Describe; mp', 'ength=5]:body>', '<mpprompt[Describe; mplength=5]:body>'],
+        ['<mpprompt|pr', 'int=false:body>', '<mpprompt|print=false:body>'],
+        ['<mpprompt|print=f', 'lse:body>', '<mpprompt|print=false:body>'],
+        ['<mpprompt|model=mod', 'first;print=false:body>', '<mpprompt|model=model-first;print=false:body>'],
+        ['<mpprompt|model="mod', 'first":body>', '<mpprompt|model="model-first":body>']
+    ]) {
+        const rows = complete(before, after);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].name + after, expected);
+    }
+    assert.deepEqual(complete('<mpprompt|print=f', 'trailing:body>'), []);
+});
+
+test('model completion keeps picker order, quotes reserved delimiters, and preserves following options', () => {
+    const { complete, elements } = setup();
+    elements.input_mpmodelid.options.push({ value: 'vendor/third:free', text: 'Third model' });
+    assert.deepEqual(complete('<mpprompt[Describe]|model=model').map(row => row.clean),
+        ['First model', 'Second model', 'Third model', 'Random non-blocked model']);
+    assert.equal(complete('<mpprompt|model=third', ';print=false:body>')[0].name, '<mpprompt|model="vendor/third:free"');
+    assert.equal(complete('<mpprompt|model="vendor/third:', '":body>')[0].name, '<mpprompt|model="vendor/third:free');
+    assert.equal(complete('<mpprompt|model=ran')[0].name, '<mpprompt|model=random');
 });
 
 test('assignment completion resumes after nested Swarm tags and comma separators', () => {
@@ -145,9 +186,7 @@ test('Swarm completion insertion preserves surrounding text, quoted brackets, an
         constructor(id, rows) { buttons = rows; }
         remove() {}
     };
-    for (const value of ['dark', 'dark <8) > [forest]; cinematic']) {
-        const before = `prefix <mpprompt[Describe; tone="${value}"; mp`;
-        const after = '=100]:forest> suffix';
+    function apply(before, after) {
         const box = {
             text: before + after, cursor: before.length,
             getBoundingClientRect: () => ({ x: 0, y: 0 }),
@@ -155,7 +194,17 @@ test('Swarm completion insertion preserves surrounding text, quoted brackets, an
         };
         context.promptTabComplete.onInput(box);
         buttons[0].action();
+        return box;
+    }
+    for (const value of ['dark', 'dark <8) > [forest]; cinematic', 'literal <mpprompt']) {
+        const before = `prefix <mpprompt[Describe; tone="${value}"; mp`;
+        const after = '=100]:forest> suffix';
+        const box = apply(before, after);
         assert.equal(box.text, before.slice(0, -2) + 'mplength' + after);
         assert.equal(box.cursor, before.length - 2 + 'mplength'.length);
     }
+    const after = 'lse:body> suffix';
+    const box = apply('prefix <mpprompt|print=f', after);
+    assert.equal(box.text, 'prefix <mpprompt|print=false:body> suffix');
+    assert.equal(box.text.slice(box.cursor), after);
 });

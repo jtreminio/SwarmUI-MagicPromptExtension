@@ -10,10 +10,8 @@ namespace Hartsy.Extensions.MagicPromptExtension;
 
 public partial class PromptHandler
 {
-    // Matches <mpprompt:...>, <mpprompt[InstructionName]:...>, and either form with inline post-filters.
-    // Group 1 = optional comma-separated pre-data, Group 2 = optional inline filters,
-    // Group 3 = prompt content (handles nested tags).
-    private static readonly Regex MppromptRegex = new(@"<mpprompt(?:\[([^\]]+)\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:((?:[^<>]|<[^>]*>)+)>", RegexOptions.Compiled);
+    // After Swarm expansion only the optional header token and the body remain.
+    private static readonly Regex MppromptRegex = new(@"<mpprompt(?:\[([^\]]+)\])?:((?:[^<>]|<[^>]*>)+)>", RegexOptions.Compiled);
     private static readonly Regex InlinePostFilterRegex = new(@"""[^""]+""", RegexOptions.Compiled);
     // Group 1 = optional encoded inline filter, Group 2 = optional user-facing inline filters,
     // Group 3 = response index.
@@ -38,7 +36,6 @@ public partial class PromptHandler
 
     /// <summary>
     /// Rewrites inline filters and protects literal brackets before Swarm parses nested prompt tags.
-    /// The filter is stored as an opaque pre-data token and decoded later by <see cref="ParsePreData"/>.
     /// </summary>
     public static void NormalizeInlinePostFilters(T2IParamInput userInput)
     {
@@ -48,32 +45,27 @@ public partial class PromptHandler
             return;
         }
 
+        var normalized = NormalizePromptTags(prompt, userInput);
+        if (normalized == prompt)
+        {
+            return;
+        }
+
+        if (!userInput.ExtraMeta.ContainsKey("original_prompt"))
+        {
+            userInput.ExtraMeta["original_prompt"] = prompt;
+        }
+        userInput.Set(T2IParamTypes.Prompt, normalized);
+    }
+
+    internal static string NormalizePromptTags(string prompt, T2IParamInput userInput)
+    {
         PromptTagSyntax.ValidateHeaders(prompt);
         var normalized = PromptTagSyntax.MppromptHeaderRegex.Replace(prompt, match =>
         {
-            var raw = match.Groups[1].Value;
-            var options = PromptTagOptions.Parse(raw);
-            if (options.Variables.Count > 0)
-            {
-                // Keep assignments opaque until the tag installs its local variable scope.
-                if (match.Groups[2].Success)
-                {
-                    var filter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
-                    raw = options.Positional + $",{InlinePostFilterTokenPrefix}{filter}" + raw[raw.IndexOf(';')..];
-                }
-                return $"<mpprompt[{PromptTagSyntax.EncodeParsedPrompt(raw, userInput)}]:";
-            }
-            if (!match.Groups[2].Success)
-            {
-                return match.Value;
-            }
-
-            var encodedFilter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
-            var filterToken = $"{InlinePostFilterTokenPrefix}{encodedFilter}";
-            var preData = match.Groups[1].Success
-                ? $"{match.Groups[1].Value},{filterToken}"
-                : filterToken;
-            return $"<mpprompt[{preData}]:";
+            var options = PromptTagOptions.FromHeader(match);
+            if (!match.Groups["pipeItem"].Success && options.Variables.Count == 0) return match.Value;
+            return $"<mpprompt[{PromptTagSyntax.StoreOptions(options, userInput)}]:";
         });
 
         normalized = MpresponseRegex.Replace(normalized, match =>
@@ -87,18 +79,7 @@ public partial class PromptHandler
             return $"<mpresponse[{InlinePostFilterTokenPrefix}{encodedFilter}]:{match.Groups[3].Value}>";
         });
 
-        normalized = PromptTagSyntax.ProtectLiteralBrackets(normalized, userInput);
-
-        if (normalized == prompt)
-        {
-            return;
-        }
-
-        if (!userInput.ExtraMeta.ContainsKey("original_prompt"))
-        {
-            userInput.ExtraMeta["original_prompt"] = prompt;
-        }
-        userInput.Set(T2IParamTypes.Prompt, normalized);
+        return PromptTagSyntax.ProtectLiteralBrackets(normalized, userInput);
     }
 
     public PromptHandler(
@@ -180,7 +161,7 @@ public partial class PromptHandler
             return;
         }
 
-        var firstMppromptContent = PromptTagSyntax.DecodeParsedPrompt(matches[0].Groups[3].Value, userInput);
+        var firstMppromptContent = PromptTagSyntax.DecodeParsedPrompt(matches[0].Groups[2].Value, userInput);
         var llmResponses = new List<string>();
         var modelsUsed = new List<string>();
         PromptRequest request = disableLlmRequest ? null : PrepareRequest(userInput);
@@ -189,23 +170,21 @@ public partial class PromptHandler
         {
             var match = matches[i];
             var fullTag = match.Value;
-            var preDataRaw = PromptTagOptions.Parse(PromptTagSyntax.DecodeParsedPrompt(match.Groups[1].Value, userInput)).Positional;
-            var inlinePostFilterRaw = match.Groups[2].Success ? match.Groups[2].Value : null;
-            ParsePreData(preDataRaw, inlinePostFilterRaw, out string instructionId, out string modelSpec, out bool printResponse, out string inlinePostFilter);
-            var mppromptContent = ResolveMpresponseReferences(PromptTagSyntax.DecodeParsedPrompt(match.Groups[3].Value, userInput), llmResponses);
+            var options = PromptTagSyntax.ReadOptions(match.Groups[1].Value, userInput);
+            var mppromptContent = ResolveMpresponseReferences(PromptTagSyntax.DecodeParsedPrompt(match.Groups[2].Value, userInput), llmResponses);
             string llmResponse;
             if (disableLlmRequest)
             {
-                llmResponse = ApplyPostFilter(mppromptContent, userInput, inlinePostFilter);
+                llmResponse = ApplyPostFilter(mppromptContent, userInput, options.InlineFilter);
             }
             else
             {
-                var tagModelId = ResolveModel(modelSpec, userInput);
+                var tagModelId = ResolveModel(options.Model, userInput);
                 var effectiveModelId = string.IsNullOrWhiteSpace(tagModelId) ? modelId : tagModelId;
                 modelsUsed.Add(effectiveModelId);
 
-                var variables = PromptTagSyntax.GetTagVariables(match.Groups[3].Value, userInput);
-                llmResponse = GetLlmResponse(mppromptContent, userInput, instructionId, effectiveModelId, useCache, i, fullTag, inlinePostFilter, variables, request);
+                var variables = PromptTagSyntax.GetTagVariables(match.Groups[2].Value, userInput);
+                llmResponse = GetLlmResponse(mppromptContent, userInput, options.Instruction, effectiveModelId, useCache, i, fullTag, options.InlineFilter, variables, request);
                 if (llmResponse is null)
                 {
                     // A decision matched. Leave its record for PreGenerateEvent and stop before another LLM call.
@@ -213,7 +192,7 @@ public partial class PromptHandler
                 }
             }
             llmResponses.Add(llmResponse);
-            prompt = printResponse
+            prompt = options.Print
                 ? InjectLlmResponse(prompt, fullTag, llmResponse)
                 : prompt.Replace(fullTag, "");
         }
@@ -357,87 +336,6 @@ public partial class PromptHandler
         return string.IsNullOrWhiteSpace(llmResponse) ? null : llmResponse;
     }
 
-    /// <summary>
-    /// Parses the optional mpprompt pre-data (the [...] section).
-    /// Grammar: [instruction, model, printResponse]
-    /// - The optional model can also be specified after the instruction with "|" for compatibility.
-    /// - Any parameter whose value is "false" suppresses printing the LLM response while still recording it for
-    ///   &lt;mpresponse:N&gt;. This allows the flag to be the first, second, or third parameter.
-    /// Examples:
-    /// - [Action]                 => instruction "Action", default model, print
-    /// - [Action, gpt-4o]         => instruction "Action", model "gpt-4o", print
-    /// - [Action|gpt-4o]          => instruction "Action", model "gpt-4o", print
-    /// - [|random]                => default instruction, random model, print
-    /// - [Action, gpt-4o, false]  => instruction "Action", model "gpt-4o", don't print
-    /// - [false]                  => default instruction, default model, don't print
-    /// </summary>
-    private static void ParsePreData(string raw, string inlinePostFilterRaw, out string instructionId, out string modelSpec, out bool printResponse, out string inlinePostFilter)
-    {
-        instructionId = null;
-        modelSpec = null;
-        printResponse = true;
-        inlinePostFilter = inlinePostFilterRaw;
-
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return;
-        }
-
-        var parameters = new List<string>();
-        foreach (var rawParameter in raw.Split(',', StringSplitOptions.None))
-        {
-            var parameter = rawParameter.Trim();
-            if (!TryDecodeInlinePostFilter(parameter, ref inlinePostFilter))
-            {
-                parameters.Add(parameter);
-            }
-        }
-
-        if (parameters.Count == 0)
-        {
-            return;
-        }
-
-        // The output flag may occupy any of the supported parameter positions. Remove it from the
-        // instruction/model values so it can never be sent to the instruction resolver or model selector.
-        if (parameters.Any(IsFalseParameter))
-        {
-            printResponse = false;
-        }
-
-        var instructionPart = parameters.Count > 0 && !IsFalseParameter(parameters[0])
-            ? parameters[0]
-            : null;
-        var modelPart = parameters.Count > 1 && !IsFalseParameter(parameters[1])
-            ? parameters[1]
-            : null;
-
-        // Split instruction from model on the first '|'. This remains supported for existing prompts.
-        int pipeIndex = instructionPart?.IndexOf('|') ?? -1;
-        if (pipeIndex >= 0)
-        {
-            var pipeModelPart = instructionPart[(pipeIndex + 1)..].Trim();
-            instructionPart = instructionPart[..pipeIndex].Trim();
-
-            if (IsFalseParameter(instructionPart))
-            {
-                printResponse = false;
-                instructionPart = null;
-            }
-
-            if (IsFalseParameter(pipeModelPart))
-            {
-                printResponse = false;
-                pipeModelPart = null;
-            }
-
-            modelPart = pipeModelPart;
-        }
-
-        instructionId = string.IsNullOrWhiteSpace(instructionPart) ? null : instructionPart;
-        modelSpec = string.IsNullOrWhiteSpace(modelPart) ? null : modelPart;
-    }
-
     private static bool TryDecodeInlinePostFilter(string parameter, ref string inlinePostFilter)
     {
         if (!parameter.StartsWith(InlinePostFilterTokenPrefix, StringComparison.Ordinal))
@@ -455,11 +353,6 @@ public partial class PromptHandler
         {
             return false;
         }
-    }
-
-    private static bool IsFalseParameter(string parameter)
-    {
-        return parameter.Equals("false", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -581,7 +474,7 @@ public partial class PromptHandler
 
     private static string StripMppromptTags(string prompt, T2IParamInput userInput)
     {
-        return MppromptRegex.Replace(prompt, m => PromptTagSyntax.DecodeParsedPrompt(m.Groups[3].Value, userInput));
+        return MppromptRegex.Replace(prompt, m => PromptTagSyntax.DecodeParsedPrompt(m.Groups[2].Value, userInput));
     }
 
     private static string StripMpresponseTags(string prompt)

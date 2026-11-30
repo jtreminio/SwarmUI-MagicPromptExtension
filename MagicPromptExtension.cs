@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
 using SwarmUI.Core;
 using SwarmUI.Utils;
@@ -178,10 +179,36 @@ public class MagicPromptExtension : Extension
         PromptRegion.RegisterCustomPrefix("mpresponse");
         T2IPromptHandling.PromptTagPostProcessors["mpprompt"] = ProcessMppromptTag;
         T2IPromptHandling.PromptTagPostProcessors["mpresponse"] = ProcessMpresponseTag;
+        foreach (string alias in new[] { "wc", "wildcard" })
+        {
+            var expand = T2IPromptHandling.PromptTagProcessors[alias];
+            T2IPromptHandling.PromptTagProcessors[alias] = (data, context) =>
+                ParseWildcardPromptTags(expand(data, context), context);
+        }
         T2IParamInput.SpecialParameterHandlers.Add(PromptHandler.NormalizeInlinePostFilters);
         PromptHandler.RegisterTakeSetter();
         T2IParamInput.LateSpecialParameterHandlers.Add(input => CreatePromptHandler().ProcessPrompt(input));
         T2IEngine.PreGenerateEvent += PromptHandler.SkipMatchedGeneration;
+    }
+
+    // A wildcard can introduce a pipe header after the authored prompt was normalized.
+    // Parse just those tags while the wildcard's variables and macros are still in scope.
+    private static string ParseWildcardPromptTags(string text, T2IPromptHandling.PromptTagContext context)
+    {
+        if (text == null || !text.Contains("<mpprompt", StringComparison.OrdinalIgnoreCase) || !text.Contains('|')) return text;
+        StringBuilder result = new();
+        int start = 0;
+        foreach (Match header in PromptTagSyntax.MppromptHeaderRegex.Matches(text))
+        {
+            if (header.Index < start || !header.Groups["pipeItem"].Success) continue;
+            int close = PromptTagSyntax.FindMppromptEnd(text, header.Index + header.Length, out int closingLength);
+            if (close < 0) continue;
+            result.Append(text, start, header.Index - start);
+            start = close + closingLength;
+            string normalized = PromptHandler.NormalizePromptTags(text[header.Index..start], context.Input);
+            result.Append(context.Parse(normalized));
+        }
+        return start == 0 ? text : result.Append(text, start, text.Length - start).ToString();
     }
 
     private static string ProcessMppromptTag(string data, T2IPromptHandling.PromptTagContext context)
@@ -192,7 +219,7 @@ public class MagicPromptExtension : Extension
         {
             return $"<mpprompt{instructionPart}:{data}>";
         }
-        var options = PromptTagOptions.Parse(PromptTagSyntax.DecodeParsedPrompt(context.PreData ?? "", context.Input));
+        var options = PromptTagSyntax.ReadOptions(context.PreData, context.Input);
         var outerVariables = context.Variables;
         string token;
         try

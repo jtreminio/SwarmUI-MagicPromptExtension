@@ -108,7 +108,7 @@ internal static class PromptInspector
             if (magic)
             {
                 lastBoundary = null;
-                try { PromptTagOptions.Parse(header.Groups[1].Value, indexNestedTags: true); }
+                try { PromptTagOptions.FromHeader(header, indexNestedTags: true); }
                 catch (SwarmReadableErrorException error) { Issue(i, i + header.Length, error.Message); }
             }
             Flush(i);
@@ -124,9 +124,10 @@ internal static class PromptInspector
                 // Quoted option values and post-filters can contain literal delimiters.
                 Stack<int> headerParents = new();
                 bool quoted = false;
-                for (int pos = afterName + 1; pos < body; pos++)
+                int bracketEnd = magic ? header.Groups[1].Index + header.Groups[1].Length : body;
+                for (int pos = afterName + 1; pos < bracketEnd; pos++)
                 {
-                    if (source[pos] == '\\' && pos + 1 < body) { pos++; continue; }
+                    if (source[pos] == '\\' && pos + 1 < bracketEnd) { pos++; continue; }
                     if (source[pos] == '"') { quoted = !quoted; continue; }
                     if (quoted || source[pos] != '<') continue;
                     nestedEnds ??= PromptTagSyntax.IndexNestedTagEnds(source);
@@ -134,10 +135,10 @@ internal static class PromptInspector
                     Match child = PromptTagSyntax.TagHeaderRegex.Match(source, pos);
                     string childName = child.Groups[1].Value.ToLowerInvariant();
                     while (headerParents.TryPeek(out int parentEnd) && parentEnd <= pos) headerParents.Pop();
-                    if (end < 0 || end >= body)
+                    if (end < 0 || end >= bracketEnd)
                     {
                         Issue(pos, pos + child.Length, $"Missing closing > for <{childName}> in the {name} header.");
-                        end = body - 1;
+                        end = bracketEnd - 1;
                     }
                     pieces.Add(new JObject { ["name"] = childName, ["start"] = pos, ["body"] = pos + child.Length,
                         ["end"] = end + 1, ["depth"] = stack.Count + headerParents.Count });

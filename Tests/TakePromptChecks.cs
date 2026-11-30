@@ -19,9 +19,9 @@ internal static class TakePromptChecks
             => handler.ResolveTake(T2IAPI.RequestToParams(null, parameters), audio, raw, pending);
 
         const string prompt = """
-            <setvar[voice,false]:<testsharedtake:warm>><mpprompt[false]:shared <var:voice>>
-            <mpprompt[false]:visual <testvisualtake:shot>>
-            <mpprompt[false]:delivery <mpresponse:0>>
+            <setvar[voice,false]:<testsharedtake:warm>><mpprompt|print=false:shared <var:voice>>
+            <mpprompt|print=false:visual <testvisualtake:shot>>
+            <mpprompt|print=false:delivery <mpresponse:0>>
             <videoaudio><mpprompt| "delivery=softly":<mpresponse:2>>
             <audio>music
             <videoclip[0]:2-3><mpresponse:0> / <mpresponse:1> / <var:voice>
@@ -39,6 +39,8 @@ internal static class TakePromptChecks
         Equal(true, result["prompt"]!.ToString().EndsWith("<videoclip[0]:2-3>shared warm 1 / visual shot 2 / warm 1"), "fresh video evaluation");
         Equal(true, JToken.DeepEquals(recording["pending"], pending), "pending remained immutable");
 
+        Equal("nested", Resolve(true, "<videoaudio><repeat[1]:<mpprompt|print=true:nested>>")["prompt"], "pipe options inside a nested take");
+
         const string noAudio = "<mpprompt:<testvisualtake:unused>>\n<videoclip[0]>A";
         Equal("", Resolve(true, noAudio)["prompt"], "no recording directions");
         Equal(2, visualExecutions, "no section did no prompt work");
@@ -52,7 +54,7 @@ internal static class TakePromptChecks
         }
 
         const string nativeTags = """
-            <setvar[voice,false]:shared><mpprompt[false]:<var:voice>>
+            <setvar[voice,false]:shared><mpprompt|print=false:<var:voice>>
             <videoaudio><mpresponse:0>
             <videoclip[0]><lora:Speaking:0.8><preset:Shot><param[cfgscale]:3>
             <setvar[voice,false]:<testvisualtake:late>><mporiginal>
@@ -66,7 +68,7 @@ internal static class TakePromptChecks
         Equal(3, visualExecutions, "later visual assignment executed on video");
 
         const string scopedShared = """
-            <setvar[voice,false]:first><mpprompt[false]:<var:voice>>
+            <setvar[voice,false]:first><mpprompt|print=false:<var:voice>>
             <videoaudio><setvar[voice,false]:second><mpresponse:0> / <var:voice>
             """;
         Equal("first / second", Resolve(true, scopedShared)["prompt"], "shared call kept variables from its own source position");

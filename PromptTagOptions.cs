@@ -3,10 +3,14 @@ using SwarmUI.Utils;
 
 namespace Hartsy.Extensions.MagicPromptExtension;
 
-/// <summary>Separates legacy positional options from tag-local variable assignments, preserving nested Swarm tags.</summary>
+/// <summary>Reads bracketed instructions and variables, followed by optional pipe settings.</summary>
 internal sealed class PromptTagOptions
 {
-    internal string Positional;
+    internal string OriginalHeader;
+    internal string Instruction;
+    internal string Model;
+    internal bool Print = true;
+    internal string InlineFilter;
     internal Dictionary<string, string> Variables = new();
 
     internal static PromptTagOptions Parse(string header, bool indexNestedTags = false)
@@ -48,7 +52,7 @@ internal sealed class PromptTagOptions
             throw Invalid("Unclosed quoted value.");
         }
         parts.Add(header[start..]);
-        PromptTagOptions options = new() { Positional = parts[0].Trim() };
+        PromptTagOptions options = new() { Instruction = parts[0].Trim() };
         foreach (string part in parts.Skip(1))
         {
             int equals = part.IndexOf('=');
@@ -77,6 +81,43 @@ internal sealed class PromptTagOptions
             if (!options.Variables.TryAdd(name, value))
             {
                 throw Invalid($"Duplicate variable '{name}'.");
+            }
+        }
+        return options;
+    }
+
+    internal static PromptTagOptions FromHeader(Match header, bool indexNestedTags = false)
+    {
+        var options = Parse(header.Groups[1].Value, indexNestedTags);
+        options.OriginalHeader = header.Value;
+        bool hasPrint = false;
+        foreach (Capture item in header.Groups["pipeItem"].Captures)
+        {
+            string part = item.Value.Trim();
+            if (part.StartsWith('"'))
+            {
+                if (options.InlineFilter != null) throw Invalid("Specify the inline post-filter list once.");
+                options.InlineFilter = part;
+                continue;
+            }
+            int equals = part.IndexOf('=');
+            string name = part[..equals].Trim().ToLowerInvariant();
+            string value = part[(equals + 1)..].Trim();
+            switch (name)
+            {
+                case "model":
+                    if (options.Model != null) throw Invalid("Duplicate model option.");
+                    if (value.StartsWith('"'))
+                        value = Regex.Replace(value[1..^1], @"\\([""\\])", "$1");
+                    if (string.IsNullOrWhiteSpace(value)) throw Invalid("Supply a model ID or random.");
+                    options.Model = value;
+                    break;
+                case "print":
+                    if (hasPrint || !bool.TryParse(value, out options.Print)) throw Invalid("Specify print once, as true or false.");
+                    hasPrint = true;
+                    break;
+                default:
+                    throw Invalid($"Unknown pipe option '{name}'. Use model or print.");
             }
         }
         return options;

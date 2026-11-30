@@ -313,11 +313,20 @@ function mpRefreshInstructionPrefixes() {
 
 window.mpRefreshInstructionPrefixes = mpRefreshInstructionPrefixes;
 
-/** Complete local variable names from the instruction selected for this tag. */
-function mpCompleteTagVariables(prompt, afterCursor) {
-    const start = prompt.toLowerCase().lastIndexOf('<mpprompt[');
-    if (start < 0) return null;
-    const header = prompt.slice(start + '<mpprompt['.length);
+/** Complete the active mpprompt header before Swarm handles ordinary tag completion. */
+function mpCompleteTagHeader(prompt, afterCursor) {
+    const openings = /<mpprompt(?=\[|\|)/gi;
+    while (openings.exec(prompt)) {
+        const tail = prompt.slice(openings.lastIndex + 1);
+        const rows = prompt[openings.lastIndex] === '|'
+            ? mpCompletePipeOptions(prompt, tail, afterCursor, openings)
+            : mpCompleteBracketOptions(prompt, tail, afterCursor, openings);
+        if (rows !== null) return rows;
+    }
+    return null;
+}
+
+function mpCompleteBracketOptions(prompt, header, afterCursor, openings) {
     const parts = [];
     let quoted = false;
     let tagDepth = 0;
@@ -332,7 +341,11 @@ function mpCompleteTagVariables(prompt, afterCursor) {
             if (char === '>' && !/^>[:;=8xX][-^']?[()\[\]DPp/\\|oO]/.test(header.slice(i))) tagDepth--;
         } else if (char === '"') {
             quoted = !quoted;
+        } else if (!quoted && char === ']' && header[i + 1] === '|') {
+            return mpCompletePipeOptions(prompt, header.slice(i + 2), afterCursor, openings);
         } else if (!quoted && /[\]<>]/.test(char)) {
+            // Resume the search past this header, skipping any tag-like text inside its quotes.
+            openings.lastIndex = prompt.length - header.length + i;
             return null;
         } else if (!quoted && (char === ';' || parts.length > 0 && char === ','
             && /^\s*(?:[A-Za-z_][A-Za-z0-9_.-]*\s*=|[A-Za-z0-9_.-]*$)/.test(header.slice(i + 1)))) {
@@ -345,11 +358,7 @@ function mpCompleteTagVariables(prompt, afterCursor) {
     if (!parts.length) return null;
     const partial = header.slice(segmentStart);
     if (quoted || !/^\s*[A-Za-z0-9_.-]*$/.test(partial)) return [];
-    const positional = parts[0].split(/[,|]/);
-    let key = positional[0].trim();
-    if (!key || /^(true|false)$/i.test(key)) {
-        key = document.getElementById('input_mpinstructions')?.value || 'prompt';
-    }
+    const key = parts[0].trim() || document.getElementById('input_mpinstructions')?.value || 'prompt';
     const instructions = MP.settings?.instructions || {};
     const custom = instructions.custom || {};
     const instruction = custom[key] || Object.values(custom).find(item =>
@@ -358,46 +367,76 @@ function mpCompleteTagVariables(prompt, afterCursor) {
     const names = [...new Set(Array.from(content.matchAll(/<var:([A-Za-z_][A-Za-z0-9_.-]*)>/gi), match => match[1]))];
     const assigned = new Set(parts.slice(1).map(part => part.split('=')[0].trim()));
     const query = partial.trim().toLowerCase();
-    // Swarm inserts raw completions starting at the last '<', including one inside a quoted value.
-    const tagStart = prompt.slice(prompt.lastIndexOf('<'), prompt.length - partial.length) + partial.match(/^\s*/)[0];
-    const equals = /^\s*=/.test(afterCursor) ? '' : '=';
-    return names.filter(name => !assigned.has(name) && name.toLowerCase().startsWith(query)).map(name => ({
-        raw: true,
-        name: `${tagStart}${name}${equals}`,
-        clean: `${name}=`,
-        desc: `Local to this tag; replaces <var:${name}> in instructions and prompt`
-    }));
+    const suffix = /^[\w.-]*/.exec(afterCursor)[0];
+    const equals = /^\s*=/.test(afterCursor.slice(suffix.length)) ? '' : '=';
+    return names.filter(name => !assigned.has(name) && name.toLowerCase().startsWith(query))
+        .map(name => mpCompletionRow(prompt, partial.trimStart(), name + equals, suffix, name + '=',
+            `Local to this tag; replaces <var:${name}> in instructions and prompt`)).filter(Boolean);
 }
 
-// Swarm's prefix completers run after the colon. Model selection happens inside
-// the brackets, so handle that slot before delegating to the standard completion.
+// Swarm replaces from the last '<' to the caret. The rest of the token stays in the editor.
+function mpCompletionRow(prompt, partial, value, suffix, clean, desc) {
+    const from = prompt.lastIndexOf('<');
+    const to = prompt.length - partial.length;
+    if (from > to || !value.endsWith(suffix)) return null;
+    return { raw: true, name: prompt.slice(from, to) + value.slice(0, value.length - suffix.length), clean, desc };
+}
+
+function mpCompletePipeOptions(prompt, pipe, afterCursor, openings) {
+    const assigned = new Set();
+    let start = 0;
+    let quoted = false;
+    let escapeQuotes = false;
+    for (let i = 0; i < pipe.length; i++) {
+        const char = pipe[i];
+        if (quoted && escapeQuotes && char === '\\') i++;
+        else if (char === '"') {
+            if (!quoted) escapeQuotes = /^\s*model\s*=/i.test(pipe.slice(start, i));
+            quoted = !quoted;
+        } else if (!quoted && /[:<>|]/.test(char)) {
+            openings.lastIndex = prompt.length - pipe.length + i;
+            return null;
+        } else if (!quoted && char === ';') {
+            assigned.add(pipe.slice(start, i).split('=')[0].trim().toLowerCase());
+            start = i + 1;
+        }
+    }
+    const fragment = pipe.slice(start).trimStart();
+    const assignment = /^(model|print)\s*=\s*(.*)$/is.exec(fragment);
+    if (!assignment) {
+        if (quoted) return [];
+        const keys = [['model', 'Choose the model for this tag'], ['print', 'Insert the response into the prompt']];
+        const suffix = /^[\w.-]*/.exec(afterCursor)[0];
+        const equals = /^\s*=/.test(afterCursor.slice(suffix.length)) ? '' : '=';
+        return keys.filter(([key]) => !assigned.has(key) && key.startsWith(fragment.toLowerCase()))
+            .map(([key, desc]) => mpCompletionRow(prompt, fragment, key + equals, suffix, key + '=', desc)).filter(Boolean);
+    }
+    const key = assignment[1].toLowerCase();
+    const partial = assignment[2];
+    const query = partial.replace(/^"/, '').toLowerCase();
+    // Swarm keeps the text after the caret. Offer only values that can reuse that suffix.
+    const suffix = quoted ? /^(?:\\.|[^"\\])*"?/.exec(afterCursor)[0] : /^[^;:<>|"]*/.exec(afterCursor)[0].trimEnd();
+    if (key === 'print') {
+        return ['true', 'false'].filter(value => value.startsWith(query))
+            .map(value => mpCompletionRow(prompt, partial, value, suffix, value, value === 'true' ? 'Insert the response' : 'Keep the response for <mpresponse:N>')).filter(Boolean);
+    }
+    const models = Array.from(document.getElementById('input_mpmodelid')?.options || [])
+        .filter(option => option.value && option.value !== 'loading' && !option.disabled)
+        .map(option => [option.value, option.text]);
+    models.push(['random', 'Random non-blocked model']);
+    return models.filter(([id, title]) => id.toLowerCase().includes(query) || title.toLowerCase().includes(query))
+        .map(([id, title]) => {
+            const value = /[:;|<>"\\]/.test(id) || partial.startsWith('"') ? JSON.stringify(id) : id;
+            return mpCompletionRow(prompt, partial, value, suffix, title, id);
+        }).filter(Boolean);
+}
+
 (function () {
     const originalGetPossibleList = promptTabComplete.getPossibleList;
     promptTabComplete.getPossibleList = function (box) {
-        const prompt = this.getPromptBeforeCursor(box);
-        const afterCursor = getTextContent(box).substring(getTextSelRange(box)[0]);
-        const variables = mpCompleteTagVariables(prompt, afterCursor);
-        if (variables !== null) return variables;
-        const match = prompt.match(/<mpprompt\[([^\[\]<>,|;]*),\s*([^\[\]<>,;]*)$/i);
-        if (!match) {
-            return originalGetPossibleList.call(this, box);
-        }
-
-        const select = document.getElementById('input_mpmodelid');
-        const query = match[2].trim().toLowerCase();
-        const tagStart = match[0].slice(0, match[0].length - match[2].length);
-        // Keep an existing bracket or output flag when completing inside a tag.
-        const ending = /^\s*[,;\]]/.test(afterCursor) ? '' : ']:';
-
-        return Array.from(select?.options || [])
-            .filter(option => option.value && option.value !== 'loading' && !option.disabled)
-            .filter(option => option.value.toLowerCase().includes(query) || option.text.toLowerCase().includes(query))
-            .map(option => ({
-                raw: true,
-                name: `${tagStart}${option.value}${ending}`,
-                clean: option.text,
-                desc: option.value
-            }));
+        const before = this.getPromptBeforeCursor(box);
+        const after = getTextContent(box).substring(getTextSelRange(box)[0]);
+        return mpCompleteTagHeader(before, after) ?? originalGetPossibleList.call(this, box);
     };
 })();
 

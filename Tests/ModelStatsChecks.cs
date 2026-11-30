@@ -69,8 +69,8 @@ internal static class ModelStatsChecks
             """);
         Program.Sessions.GenericSharedUser.SaveGenericData("magicprompt", "config", settings.ToString());
         const string prompt = """
-            <setvar[tone,false]:quiet><mpprompt[Voice Guide, take/audio, false]:Give a voice>
-            <mpprompt[Voice Guide, take/video]:Draw a shot>
+            <setvar[tone,false]:quiet><mpprompt[Voice Guide]|model=take/audio;print=false:Give a voice>
+            <mpprompt[Voice Guide]|model=take/video:Draw a shot>
             <videoaudio><mpresponse:0>
             """;
         JObject request = new()
@@ -329,8 +329,11 @@ internal static class ModelStatsChecks
 
     private static async Task CheckSharedTagRequests(HttpListener listener)
     {
-        const string firstTag = "<mpprompt[|tag/first]:shared prompt>";
-        T2IParamInput owner = TagInput(firstTag + " <mpprompt[|tag/second]:other prompt>", seed: 1);
+        const string firstTag = "<mpprompt|model=tag/first:shared prompt>";
+        const string secondTag = """<mpprompt|model="tag/second:free":other prompt>""";
+        WildcardsHelper.WildcardFiles["second-tag"] = new() { Name = "second-tag", Raw = secondTag, Options = [secondTag] };
+        T2IParamInput owner = TagInput(firstTag + " <wildcard:second-tag>", seed: 1);
+        WildcardsHelper.WildcardFiles.TryRemove("second-tag", out _);
         Task ownerDone = Task.Run(owner.ApplyLateSpecialLogic);
         HttpListenerContext first = await Receive(listener);
         Check(await RequestedModel(first) == "tag/first", "The first tag must dispatch its requested model.");
@@ -357,7 +360,7 @@ internal static class ModelStatsChecks
         Check(await RequestedModel(retry) == "tag/first", "The failed in-flight call must retry the first tag, once.");
         await Respond(retry, UsageReply);
         HttpListenerContext second = await Receive(listener);
-        Check(await RequestedModel(second) == "tag/second", "The generation's second tag must dispatch its own model.");
+        Check(await RequestedModel(second) == "tag/second:free", "The generation's second tag must dispatch its own model.");
         await Respond(second, UsageReply);
         await Task.WhenAll(ownerDone, waiterDone).WaitAsync(Deadline);
         T2IParamInput cached = TagInput(firstTag, seed: 3);
@@ -366,8 +369,8 @@ internal static class ModelStatsChecks
             "The tag owner, waiter and later cache hit must all get the usable response.");
         JArray rows = await Read();
         Counts(rows, "tag/first", completed: 1, errors: 1);
-        Counts(rows, "tag/second", completed: 1);
-        Check(UsageRows("tag/first").Length == 1 && UsageRows("tag/second").Length == 1,
+        Counts(rows, "tag/second:free", completed: 1);
+        Check(UsageRows("tag/first").Length == 1 && UsageRows("tag/second:free").Length == 1,
             "Shared in-flight calls and subsequent cache hits must not duplicate raw usage records.");
         Check(rows.All(row => (string)row["model"] != "generation/default"), "A tag model must take precedence over the generation model.");
     }
@@ -390,6 +393,7 @@ internal static class ModelStatsChecks
         input.Set(T2IParamTypes.Seed, seed);
         T2IParamTypes.ApplyParameter("mpmodelid", "generation/default", input);
         T2IParamTypes.ApplyParameter("mpusecache", "true", input);
+        PromptHandler.NormalizeInlinePostFilters(input);
         input.PreparsePromptLikes();
         return input;
     }

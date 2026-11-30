@@ -8,19 +8,29 @@ namespace Hartsy.Extensions.MagicPromptExtension;
 /// <summary>Protects literal angle brackets while Swarm expands tags inside MagicPrompt content.</summary>
 internal static class PromptTagSyntax
 {
-    internal static readonly Regex MppromptHeaderRegex = new(@"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    // Pre-data may itself contain tags, for example <repeat[<var:count>]:text>.
-    internal static readonly Regex TagHeaderRegex = new(@"\G<([a-zA-Z][a-zA-Z0-9_-]*)(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))", RegexOptions.Compiled);
+    private const string QuotedValue = @"""(?:\\.|[^""\\])*""";
+    private const string FilterList = @"""[^""]+""(?:\s*,\s*""[^""]+"")*";
+    // Post-filters use literal backslashes. Only quoted assignment values have escapes.
+    private const string PipeItem = @"(?<pipeItem>\s*(?:" + FilterList + @"\s*|[\w-]+\s*=(?:\s*" + QuotedValue + @"\s*|[^;:""<>|]*)))";
+
+    private const string MppromptHeader = @"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|" + PipeItem + "(?:;" + PipeItem + @")*)?:";
+    internal static readonly Regex MppromptHeaderRegex = new(MppromptHeader, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    // Capture the prefix for either grammar when locating children inside another tag.
+    private const string TagName = @"[a-zA-Z][a-zA-Z0-9_-]*";
+    private const string SwarmHeader = "<" + TagName + @"(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))";
+    internal static readonly Regex TagHeaderRegex = new(@"\G(?=<(" + TagName + "))(?:(?i:" + MppromptHeader + ")|" + SwarmHeader + ")", RegexOptions.Compiled);
     private static readonly Regex GreaterThanEmoteRegex = new(@"\G>[:;=8xX][-^']?[()\[\]DPp/\\|oO]", RegexOptions.Compiled);
     private const string LiteralEscapeKey = "mp_literal_escape";
     private const string ParsedPromptsKey = "mp_parsed_prompts";
+    private const string TagOptionsKey = "mp_tag_options";
     private const string TagVariablesKey = "mp_tag_variables";
     private const string ExplicitMppromptClose = "></mpprompt>";
 
     internal static void ValidateHeaders(string prompt)
     {
         int end = 0;
-        foreach (Match opening in Regex.Matches(prompt, @"<mpprompt\[", RegexOptions.IgnoreCase))
+        foreach (Match opening in Regex.Matches(prompt, @"<mpprompt[\[|]", RegexOptions.IgnoreCase))
         {
             if (opening.Index < end)
             {
@@ -251,6 +261,23 @@ internal static class PromptTagSyntax
         input.ExtraMeta.Remove(LiteralEscapeKey);
         input.ExtraMeta.Remove(ParsedPromptsKey);
         input.ExtraMeta.Remove(TagVariablesKey);
+        input.ExtraMeta.Remove(TagOptionsKey);
+    }
+
+    // Swarm accepts bracket pre-data. Keep the parsed header opaque during wildcard and batch expansion.
+    internal static string StoreOptions(PromptTagOptions options, T2IParamInput input)
+    {
+        var headers = input.ExtraMeta.GetValueOrDefault(TagOptionsKey) as ImmutableDictionary<string, PromptTagOptions>
+            ?? ImmutableDictionary<string, PromptTagOptions>.Empty;
+        string token = $"__mp_options_{Guid.NewGuid():N}__";
+        input.ExtraMeta[TagOptionsKey] = headers.Add(token, options);
+        return token;
+    }
+
+    internal static PromptTagOptions ReadOptions(string preData, T2IParamInput input)
+    {
+        return preData != null && input.ExtraMeta.GetValueOrDefault(TagOptionsKey) is ImmutableDictionary<string, PromptTagOptions> headers
+            && headers.TryGetValue(preData, out var options) ? options : PromptTagOptions.Parse(preData);
     }
 
     internal static void SaveTagVariables(string token, Dictionary<string, string> variables, T2IParamInput input)
@@ -306,6 +333,11 @@ internal static class PromptTagSyntax
             {
                 text = text.Replace(pair.Key, pair.Value);
             }
+        }
+        if (input.ExtraMeta.GetValueOrDefault(TagOptionsKey) is ImmutableDictionary<string, PromptTagOptions> headers)
+        {
+            foreach (var (token, options) in headers)
+                text = text.Replace($"<mpprompt[{token}]:", options.OriginalHeader);
         }
         return RestoreLiteralBrackets(text, input);
     }

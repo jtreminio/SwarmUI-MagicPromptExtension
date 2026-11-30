@@ -54,7 +54,7 @@ internal static class PromptTagChecks
             Equal(expected, input.Get(T2IParamTypes.Prompt), prompt);
             Equal(expectedNegative, input.Get(T2IParamTypes.NegativePrompt, ""), "negative prompt");
             Equal(prompt, (string)input.ExtraMeta["original_prompt"], "original prompt metadata");
-            if (input.ExtraMeta.ContainsKey("mp_literal_escape") || input.ExtraMeta.ContainsKey("mp_parsed_prompts") || input.ExtraMeta.ContainsKey("mp_tag_variables"))
+            if (input.ExtraMeta.ContainsKey("mp_literal_escape") || input.ExtraMeta.ContainsKey("mp_parsed_prompts") || input.ExtraMeta.ContainsKey("mp_tag_variables") || input.ExtraMeta.ContainsKey("mp_tag_options"))
             {
                 throw new Exception("Internal escape marker leaked into metadata.");
             }
@@ -66,7 +66,7 @@ internal static class PromptTagChecks
         Check("before <mpprompt:>:( <8)> after", "before >:( <8) after");
         Check("<mpprompt:a < b, c > d, e >= f></mpprompt>", "a < b, c > d, e >= f");
         Check("<mpprompt:angry >:(, wearing hat <8), 5 > 3></mpprompt>", "angry >:(, wearing hat <8), 5 > 3");
-        Check("<mpprompt[false]:first response> <mpprompt[Tag-Based]:<mpresponse:0>></mpprompt>", "first response");
+        Check("<mpprompt|print=false:first response> <mpprompt[Tag-Based]:<mpresponse:0>></mpprompt>", "first response");
         Check("<mpprompt:<div>hello</div>></mpprompt>", "<div>hello</div>");
         Check("before <mpprompt:literal > and < and >:(></mpprompt> after > stays outside", "before literal > and < and >:( after > stays outside");
         Check("<mpprompt:literal </mpprompt> in content></mpprompt>", "literal </mpprompt> in content");
@@ -86,9 +86,9 @@ internal static class PromptTagChecks
         Check("<mpprompt:cat> <mpprompt:__mp_parsed_prompt__Y2F0>", "cat __mp_parsed_prompt__Y2F0");
         Check("<repeat[2]:<mpprompt:literal > and <8)></mpprompt>>", "literal > and <8) literal > and <8)");
         Check("<mpprompt:a > b <random:red|blue>></mpprompt>", "a > b red");
-        Check("<mpprompt[false]:>:( <8)> <mpprompt:copy <mpresponse:0>> / <mpresponse:0>", "copy >:( <8) / >:( <8)");
+        Check("<mpprompt|print=false:>:( <8)> <mpprompt:copy <mpresponse:0>> / <mpresponse:0>", "copy >:( <8) / >:( <8)");
         Check("<mpprompt|\">:(=happy\",\"<8)=hat\":>:( <8)>", "happy hat");
-        Check("<mpprompt[false]:>:( <8)> <mpresponse|\">:(=happy\":0>", "happy <8)");
+        Check("<mpprompt|print=false:>:( <8)> <mpresponse|\">:(=happy\":0>", "happy <8)");
         Check("<mpprompt:>:( <8)> / <mporiginal>", ">:( <8) / >:( <8)");
         Check("<mpprompt:>:( <8)>", ">:( <8)", disabled: false);
         Check("<mpprompt:>:( <8)>", "happy hat", filter: "\">:(=happy\"\n\"<8)=hat\"");
@@ -104,7 +104,7 @@ internal static class PromptTagChecks
         Check("<setvar[mplength,false]:50><mpprompt[; mplength=100]:<var:mplength>> / <mpprompt[; mplength=300]:<var:mplength>> / <mpprompt:<var:mplength>> / <var:mplength>", "100 / 300 / 50 / 50");
         Check("<mpprompt[; mplength=100]:<repeat[2]:<var:mplength>>>", "100 100");
         Check("<repeat[2]:<mpprompt[; mplength=100]:<var:mplength>>>", "100 100");
-        Check("<mpprompt[Describe, random, false; mplength=100]:<var:mplength>><mpprompt[; mplength=300]:<mpresponse:0> / <var:mplength>>", "100 / 300");
+        Check("<mpprompt[Describe; mplength=100]|model=random;print=false:<var:mplength>><mpprompt[; mplength=300]:<mpresponse:0> / <var:mplength>>", "100 / 300");
         Check("<mpprompt[; tone=\"dark, cinematic; [forest] > <8)\"]:<var:tone>>", "dark, cinematic; [forest] > <8)");
         Check("<mpprompt[; tone=\"\"]:start<var:tone>end>", "startend");
         Check("<mpprompt[; tone=\"say \\\"hello\\\" C:\\\\temp\"]:<var:tone>>", "say \"hello\" C:\\temp");
@@ -182,7 +182,9 @@ internal static class PromptTagChecks
         new PromptHandler(scopedCache, useCache, model, instructions, postFilter, thinking, onError, disableLlm).ProcessPrompt(cachedInput);
         Equal("response-100 / response-300 / response-50", cachedInput.Get(T2IParamTypes.Prompt), "scoped instructions select distinct cache entries");
 
-        foreach (string malformed in new[] { "<mpprompt[; tone=\"unclosed]:text>", "<mpprompt[; mplength=100:text>", "<mpprompt[; mplength]:text>" })
+        foreach (string malformed in new[] { "<mpprompt[; tone=\"unclosed]:text>", "<mpprompt[; mplength=100:text>", "<mpprompt[; mplength]:text>",
+            "<mpprompt|:text>", "<mpprompt|print=maybe:text>", "<mpprompt|model=:text>", "<mpprompt|unknown=x:text>",
+            "<mpprompt|print=true;print=false:text>", "<mpprompt|model=a;model=b:text>", "<mpprompt|model=a;:text>", "<mpprompt|model=a|print=false:text>" })
         {
             var invalidInput = new T2IParamInput(null);
             invalidInput.Set(T2IParamTypes.Prompt, malformed);
@@ -230,9 +232,24 @@ internal static class PromptTagChecks
         }
         T2IPromptHandling.PromptTagProcessors.Remove("testface");
 
+        Check("""<mpprompt|"\":a\b>""", "ab");
+        Check("""<mpprompt|model="vendor/free:8b";"\","cat=dog";print=true:a\cat>""", "adog");
+        foreach (var (entry, expected) in new[] {
+            ("""<mpprompt|"cat=dog":cat>""", "dog / dog"),
+            ("<mpprompt[;tone=<var:global>]|print=false:<var:tone>>", "/ quiet")
+        })
+        {
+            WildcardsHelper.WildcardFiles["whole-tag"] = new() { Name = "whole-tag", Raw = entry, Options = [entry] };
+            Check("<setvar[global,false]:quiet><wc:whole-tag> / <mpresponse:0>", expected);
+        }
+        const string keptHeader = """<mpprompt|model="id:free";print=false:literal>""";
+        WildcardsHelper.WildcardFiles["whole-tag"] = new() { Name = "whole-tag", Raw = keptHeader, Options = [keptHeader] };
+        Check("<mpprompt:positive>", "positive", negative: "<wildcard:whole-tag>", expectedNegative: keptHeader);
+        WildcardsHelper.WildcardFiles.TryRemove("whole-tag", out _);
+
         WildcardsHelper.WildcardFiles["bracket-test"] = new() { Name = "bracket-test", Raw = ">:( <8)", Options = [">:( <8)"] };
         Check("<mpprompt:<wildcard:bracket-test>>", ">:( <8)");
-        Check("<mpprompt[false]:<wildcard:bracket-test>> <mpprompt:<mpresponse:0>>", ">:( <8)");
+        Check("<mpprompt|print=false:<wildcard:bracket-test>> <mpprompt:<mpresponse:0>>", ">:( <8)");
         WildcardsHelper.WildcardFiles.TryRemove("bracket-test", out _);
 
         // Inline values use Swarm expansion once, inside the tag's local variable scope.
@@ -249,7 +266,7 @@ internal static class PromptTagChecks
         Check("<mpprompt[;tone=\"dark,mplength=999\",mplength=300]:<var:tone> / <var:mplength>>", "dark,mplength=999 / 300");
         Check(@"<mpprompt[;tone=\<var:foo\>]:<var:tone>>", "<var:foo>");
         Check("<setvar[foo,false]:global><mpprompt[;tone=<setvar[foo,false]:local><var:foo>]:<var:tone>> / <var:foo>", "local / global");
-        Check("<mpprompt[false;uncensor=<wc:prompts/uncensor>,mplength=300]|\"expanded=filtered\":<var:uncensor> / <var:mplength>><mpresponse:0>", "filtered, uncensor; text >:( <8) / 300");
+        Check("<mpprompt[;uncensor=<wc:prompts/uncensor>,mplength=300]|print=false;\"expanded=filtered\":<var:uncensor> / <var:mplength>><mpresponse:0>", "filtered, uncensor; text >:( <8) / 300");
 
         var inlineInput = new T2IParamInput(null);
         inlineInput.Set(T2IParamTypes.Prompt, "<setvar[foo,false]:300><mpprompt[;uncensor=<wc:prompts/uncensor>,mplength=<var:foo>]:<var:uncensor> / <var:mplength>>");

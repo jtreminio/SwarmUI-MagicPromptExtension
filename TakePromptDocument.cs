@@ -162,7 +162,7 @@ internal sealed class TakePromptDocument
                     localNames.Add(name);
                 }
                 ReferencesIn(_source[tag.Body..tag.End], tag.Body, tag.Index, localNames);
-                foreach (string name in VariablesIn(readInstruction(options.Positional)).Where(name => !localNames.Contains(name)))
+                foreach (string name in VariablesIn(readInstruction(options.Instruction)).Where(name => !localNames.Contains(name)))
                 {
                     IncludeVariable(name, tag.Start);
                 }
