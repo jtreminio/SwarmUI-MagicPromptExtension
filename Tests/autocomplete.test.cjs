@@ -83,13 +83,15 @@ test('quoted values handle delimiters and escapes without suggesting names insid
 test('pipe suggests remaining options for explicit and UI-selected instructions', () => {
     const { complete } = setup();
     for (const tag of ['<mpprompt', '<mpprompt[Describe]', '<mpprompt[;tone=<repeat[2]:blue>]', '<mpprompt[Describe;tone="a]|b"]']) {
-        assert.deepEqual(complete(tag + '|').map(row => row.clean), ['model=', 'print=']);
+        assert.deepEqual(complete(tag + '|').map(row => row.clean), ['model=', 'print=', 'group=']);
         assert.deepEqual(complete(tag + '|print=false;mo').map(row => row.clean), ['model=']);
     }
+    assert.deepEqual(complete('<mpprompt|group=anything'), []);
+    assert.deepEqual(complete('<mpprompt|group="mix;a:b";').map(row => row.clean), ['model=', 'print=']);
     assert.equal(complete('<mpprompt|pr', '=false:body>')[0].name, '<mpprompt|print');
     assert.deepEqual(complete('<mpprompt|model=model-first;print=').map(row => row.clean), ['true', 'false']);
     assert.equal(complete('<mpprompt|print=f', ':body>')[0].name, '<mpprompt|print=false');
-    assert.deepEqual(complete('<mpprompt|model="id:free";print=false;'), []);
+    assert.deepEqual(complete('<mpprompt|model="id:free";print=false;').map(row => row.clean), ['group=']);
     assert.deepEqual(complete('<mpprompt|print=false:body;'), ['standard completion']);
     assert.deepEqual(complete('<mpprompt|":;>=foo";pr').map(row => row.clean), ['print=']);
 });
@@ -99,7 +101,7 @@ test('quoted tag openers and literal backslashes in filters preserve the active 
     for (const literal of ['<mpprompt', '<mpprompt|print=', '<mpprompt[Other;']) {
         const head = `<mpprompt[Describe;tone="${literal}"`;
         assert.deepEqual(complete(head + ';').map(row => row.clean), ['mplength=']);
-        assert.deepEqual(complete(head + ']|').map(row => row.clean), ['model=', 'print=']);
+        assert.deepEqual(complete(head + ']|').map(row => row.clean), ['model=', 'print=', 'group=']);
         assert.deepEqual(complete(head + ']:body>'), ['standard completion']);
     }
     assert.deepEqual(complete(String.raw`<mpprompt|"\", "x=y";pr`).map(row => row.clean), ['print=']);

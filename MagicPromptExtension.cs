@@ -15,6 +15,7 @@ public class MagicPromptExtension : Extension
     private static T2IRegisteredParam<bool> _paramUseCache;
     private static T2IRegisteredParam<string> _paramModelId;
     private static T2IRegisteredParam<string> _paramInstructions;
+    internal static T2IRegisteredParam<string> OnlyGroups;
     private static T2IRegisteredParam<string> _paramPostFilter;
     private static T2IRegisteredParam<string> _paramThinking;
     private static T2IRegisteredParam<string> _paramOnError;
@@ -99,6 +100,15 @@ public class MagicPromptExtension : Extension
             OrderPriority: 2,
             ValidateValues: false,
             GetValues: ModelListProvider.GetInstructionList
+        ));
+
+        OnlyGroups = T2IParamTypes.Register<string>(new T2IParamType(
+            Name: "Only Groups",
+            Description: "Run MagicPrompt tags in these groups and their dependencies. Leave blank for all. Separate names with commas or semicolons. Use none for ungrouped tags and !audio to exclude audio.",
+            Default: "",
+            IgnoreIf: "",
+            Group: paramGroup,
+            OrderPriority: 4.9
         ));
 
         _paramPostFilter = T2IParamTypes.Register<string>(new T2IParamType(
@@ -186,8 +196,12 @@ public class MagicPromptExtension : Extension
                 ParseWildcardPromptTags(expand(data, context), context);
         }
         T2IParamInput.SpecialParameterHandlers.Add(PromptHandler.NormalizeInlinePostFilters);
-        PromptHandler.RegisterTakeSetter();
-        T2IParamInput.LateSpecialParameterHandlers.Add(input => CreatePromptHandler().ProcessPrompt(input));
+        T2IParamInput.LateSpecialParameterHandlers.Add(input =>
+        {
+            var handler = new PromptHandler(_promptCache, _paramUseCache, _paramModelId, _paramInstructions, _paramPostFilter,
+                _paramThinking, _paramOnError, _paramDisableLlmRequest, _paramDecisionChecks, _paramDecisionQuestion, _paramDecisionModelId);
+            handler.ProcessPrompt(input);
+        });
         T2IEngine.PreGenerateEvent += PromptHandler.SkipMatchedGeneration;
     }
 
@@ -252,11 +266,9 @@ public class MagicPromptExtension : Extension
 
     private static string ProcessMpresponseTag(string data, T2IPromptHandling.PromptTagContext context)
     {
+        if (string.IsNullOrEmpty(data) && context.PreData is string index && index.Length > 0 && index.All(char.IsAsciiDigit))
+            return $"<mpresponse:{index}>";
         var filterPart = !string.IsNullOrEmpty(context.PreData) ? $"[{context.PreData}]" : "";
         return $"<mpresponse{filterPart}:{data}>";
     }
-
-    internal static PromptHandler CreatePromptHandler() =>
-        new(_promptCache, _paramUseCache, _paramModelId, _paramInstructions, _paramPostFilter, _paramThinking,
-            _paramOnError, _paramDisableLlmRequest, _paramDecisionChecks, _paramDecisionQuestion, _paramDecisionModelId);
 }

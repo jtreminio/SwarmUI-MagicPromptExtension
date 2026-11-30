@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-function refineImage(metadata) {
+function runImageAction(metadata, action) {
     let request;
     const toggles = {};
     const context = vm.createContext({
@@ -19,16 +19,36 @@ function refineImage(metadata) {
         triggerChangeFor() {},
         mainGenHandler: {
             doGenerate(overrides, preOverrides, callback) {
-                request = { model: 'current-model', steps: 20, ...overrides, extra_metadata: { custom: 'keep' } };
+                request = { model: 'current-model', steps: 20, onlygroups: 'video', ...overrides, extra_metadata: { custom: 'keep' } };
                 callback(request);
             }
         }
     });
     context.window = context;
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../Assets/magicprompt.js'), 'utf8'), context);
-    context.magicPromptRefineImage('image.png');
+    context[action]('image.png');
     return JSON.parse(JSON.stringify(request));
 }
+
+const refineImage = metadata => runImageAction(metadata, 'magicPromptRefineImage');
+
+test('Generate with saved MP responses uses source indices, source seeds and the current group filter', () => {
+    const params = { prompt: 'BaseAudio', seed: 16, wildcardseed: 17, onlygroups: 'audio' };
+    const extra = { original_prompt: '<mpprompt:base><mpprompt|group=audio:<mpresponse[0]>>', mp_response_layout: 'hash', mp_responses: { 0: 'Base', 2: 'Audio' } };
+    const generate = () => runImageAction({ sui_image_params: params, sui_extra_data: extra }, 'mpGenerateWithSavedResponses');
+    const result = generate();
+    assert.equal(result.prompt, extra.original_prompt);
+    assert.equal(result.seed, 16);
+    assert.equal(result.wildcardseed, 17);
+    assert.equal(result.onlygroups, 'video');
+    assert.equal(result.images, 1);
+    assert.equal(result.extra_metadata.custom, 'keep');
+    assert.deepEqual(JSON.parse(result.extra_metadata.mp_reuse_responses), { layout: 'hash', responses: extra.mp_responses });
+    delete extra.mp_responses;
+    assert.throws(generate, /no saved MagicPrompt responses/);
+    extra.mp_responses = {};
+    assert.deepEqual(JSON.parse(generate().extra_metadata.mp_reuse_responses).responses, {});
+});
 
 test('Refine Img carries every stored variable without changing generation parameters', () => {
     const metadata = {

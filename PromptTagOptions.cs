@@ -9,6 +9,7 @@ internal sealed class PromptTagOptions
     internal string OriginalHeader;
     internal string Instruction;
     internal string Model;
+    internal string Group;
     internal bool Print = true;
     internal string InlineFilter;
     internal Dictionary<string, string> Variables = new();
@@ -103,21 +104,25 @@ internal sealed class PromptTagOptions
             int equals = part.IndexOf('=');
             string name = part[..equals].Trim().ToLowerInvariant();
             string value = part[(equals + 1)..].Trim();
+            if (name is "model" or "group" && value.StartsWith('"'))
+                value = Regex.Replace(value[1..^1], @"\\([""\\])", "$1");
             switch (name)
             {
                 case "model":
                     if (options.Model != null) throw Invalid("Duplicate model option.");
-                    if (value.StartsWith('"'))
-                        value = Regex.Replace(value[1..^1], @"\\([""\\])", "$1");
                     if (string.IsNullOrWhiteSpace(value)) throw Invalid("Supply a model ID or random.");
                     options.Model = value;
+                    break;
+                case "group":
+                    if (options.Group != null || value.Length == 0) throw Invalid("Supply one nonempty group name.");
+                    options.Group = value;
                     break;
                 case "print":
                     if (hasPrint || !bool.TryParse(value, out options.Print)) throw Invalid("Specify print once, as true or false.");
                     hasPrint = true;
                     break;
                 default:
-                    throw Invalid($"Unknown pipe option '{name}'. Use model or print.");
+                    throw Invalid($"Unknown pipe option '{name}'. Use model, print, or group.");
             }
         }
         return options;

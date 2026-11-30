@@ -313,14 +313,15 @@ internal static class PromptTagSyntax
         return encoded;
     }
 
-    internal static string DecodeParsedPrompt(string text, T2IParamInput input, bool restoreLiteralBrackets = true)
+    // Keep escaped brackets protected until response references have been resolved.
+    internal static string DecodeParsedPrompt(string text, T2IParamInput input)
     {
         if (input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
             && value is ImmutableDictionary<string, string> encodedPrompts && encodedPrompts.TryGetValue(text, out string decoded))
         {
-            text = decoded;
+            return decoded;
         }
-        return restoreLiteralBrackets ? RestoreLiteralBrackets(text, input) : text;
+        return text;
     }
 
     /// <summary>Restores tokens in prompt fields that the late LLM handler does not process.</summary>

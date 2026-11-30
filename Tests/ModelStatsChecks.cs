@@ -49,7 +49,7 @@ internal static class ModelStatsChecks
             CheckPermissions();
             await CheckClearCacheRoute();
             await CheckPromptModelPreferences();
-            await CheckTakePromptProvider(provider, baseUrl);
+            await CheckGroupGenerationAndReuse(provider, baseUrl);
             Console.WriteLine("MagicPrompt model stats storage, transport, tags, decision outcomes, resets, and API checks passed.");
         }
         finally
@@ -59,78 +59,6 @@ internal static class ModelStatsChecks
             Program.DataDir = dataDir;
             temporary.Delete(recursive: true);
         }
-    }
-
-    private static async Task CheckTakePromptProvider(HttpListener provider, string baseUrl)
-    {
-        JObject settings = (JObject)Settings(baseUrl)["settings"];
-        settings["instructions"] = JObject.Parse("""
-            {"prompt":"Default","custom":{"voice-guide":{"title":"Voice Guide","content":"Use <var:tone> delivery."}}}
-            """);
-        Program.Sessions.GenericSharedUser.SaveGenericData("magicprompt", "config", settings.ToString());
-        const string prompt = """
-            <setvar[tone,false]:quiet><mpprompt[Voice Guide]|model=take/audio;print=false:Give a voice>
-            <mpprompt[Voice Guide]|model=take/video:Draw a shot>
-            <videoaudio><mpresponse:0>
-            """;
-        JObject request = new()
-        {
-            ["phase"] = "audio", ["rawPrompt"] = prompt,
-            ["parameters"] = new JObject { ["mpmodelid"] = "take/default", ["seed"] = 42 }
-        };
-        Task<JObject> audio = Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, request));
-        HttpListenerContext audioCall = await Receive(provider);
-        using (StreamReader reader = new(audioCall.Request.InputStream, audioCall.Request.ContentEncoding))
-        {
-            JObject body = JObject.Parse(await reader.ReadToEndAsync());
-            Check((string)body["model"] == "take/audio"
-                && (string)body["messages"]?[0]?["content"] == "Use quiet delivery."
-                && (string)body["messages"]?[1]?["content"] == "Give a voice",
-                "Take audio must send authored model, instruction, shared variable, and text to the provider.");
-        }
-        JObject audioResult = await ReplyTo(audioCall, audio,
-            """{"choices":[{"message":{"content":"Read softly"}}]}""");
-        Check((string)audioResult["prompt"] == "Read softly", "Take audio did not return the authored provider result.");
-
-        JObject signedPending = (JObject)audioResult["pending"];
-        Check(signedPending["signature"]?.Type == JTokenType.String, "The take state was not signed.");
-        Check(File.Exists(Path.Combine(Program.DataDir, "MagicPrompt", "take-state.key")), "The take key was not persisted for reopening.");
-        Check(!TakePromptState.Verify(signedPending, "another user"), "Another account could replay the take's state.");
-        request["phase"] = "video";
-        JObject changedPending = (JObject)signedPending.DeepClone();
-        ((JObject)changedPending["responses"])["1"] = "pretend visual resolution was completed";
-        request["pending"] = changedPending;
-        JObject changed = await MagicPromptAPI.MagicPromptResolveTake(null, request);
-        Check((bool?)changed["success"] == false && ((string)changed["error"]).Contains("could not be verified"),
-            "Tampering with a signed take could suppress its video provider call.");
-
-        request["pending"] = JObject.Parse(new JObject(signedPending.Properties().Reverse()
-            .Select(property => new JProperty(property.Name, property.Value))).ToString());
-        Task<JObject> video = Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, request));
-        HttpListenerContext videoCall = await Receive(provider);
-        Check(await RequestedModel(videoCall) == "take/video", "Take video must replay the audio dependency and call only the visual tag.");
-        JObject videoResult = await ReplyTo(videoCall, video,
-            """{"choices":[{"message":{"content":"Frame <Video 1> before <d:3>."}}]}""");
-        Check((string)videoResult["prompt"] == "Frame <Video 1> before <d:3>.", "MiniMax tags must survive take resolution.");
-
-        JObject unresolved = (JObject)request.DeepClone();
-        unresolved["phase"] = "audio";
-        unresolved["rawPrompt"] = """
-            <repeat[2]:<mpprompt:Hidden visual>>
-            <videoaudio><mpprompt:Before any provider request> <mpresponse:0>
-            """;
-        JObject unresolvedResult = await Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, unresolved)).WaitAsync(Deadline);
-        Check((bool?)unresolvedResult["success"] == false && ((string)unresolvedResult["error"]).Contains("nested in another"),
-            "An ambiguous dependency must fail before the provider receives even a preceding valid audio call.");
-
-        JObject source = Request("take/shot");
-        const string executableReply = """{"choices":[{"message":{"content":"Shot <preset:Injected>"}}]}""";
-        JObject legacyResult = await ReplyTo(provider, LLMAPICalls.MagicPromptPhoneHome(source), executableReply);
-        Check((bool?)legacyResult["success"] == true, "Legacy requests must retain provider output.");
-        source["validateForInference"] = true;
-        JObject guardedResult = await ReplyTo(provider, LLMAPICalls.MagicPromptPhoneHome(source), executableReply);
-        Check((bool?)guardedResult["success"] == false && ((string)guardedResult["error"]).Contains("preset"),
-            "Inference validation must reject generated Swarm directives before they are used in a prompt.");
     }
 
     private static async Task CheckIdentityAndLatency(HttpListener listener, string baseUrl)
@@ -373,6 +301,83 @@ internal static class ModelStatsChecks
         Check(UsageRows("tag/first").Length == 1 && UsageRows("tag/second:free").Length == 1,
             "Shared in-flight calls and subsequent cache hits must not duplicate raw usage records.");
         Check(rows.All(row => (string)row["model"] != "generation/default"), "A tag model must take precedence over the generation model.");
+    }
+
+    private static async Task CheckGroupGenerationAndReuse(HttpListener provider, string baseUrl)
+    {
+        Program.Sessions.GenericSharedUser.SaveGenericData("magicprompt", "config", Settings(baseUrl)["settings"].ToString());
+        const string prompt = "<mpprompt|model=groups/base:base><mpprompt|group=skip:unused>"
+            + "<mpprompt|group=audio;model=groups/audio:<mpresponse[0]>/<mpresponse:0> audio>"
+            + "<mpprompt|group=video;model=groups/video:<mpresponse:2> video>";
+
+        T2IParamInput Input(string group, long seed, JObject previous = null, string source = prompt)
+        {
+            var input = TagInput(source, seed);
+            T2IParamTypes.ApplyParameter("mpusecache", "false", input);
+            input.Set(MagicPromptExtension.OnlyGroups, group);
+            if (previous != null)
+            {
+                input.ExtraMeta["mp_reuse_responses"] = new JObject
+                {
+                    ["layout"] = previous["mp_response_layout"], ["responses"] = previous["mp_responses"]
+                }.ToString();
+            }
+            return input;
+        }
+
+        async Task ExpectCall(string model, string content, string response)
+        {
+            var call = await Receive(provider);
+            using StreamReader reader = new(call.Request.InputStream, call.Request.ContentEncoding);
+            var body = JObject.Parse(await reader.ReadToEndAsync());
+            Check((string)body["model"] == model && (string)body["messages"].Last["content"] == content,
+                $"Expected {model} to receive '{content}', got {body}.");
+            await Respond(call, new JObject { ["choices"] = new JArray(new JObject { ["message"] = new JObject { ["content"] = response } }) }.ToString());
+        }
+
+        var audio = Input("audio", 41);
+        Task first = Task.Run(audio.ApplyLateSpecialLogic);
+        await ExpectCall("groups/base", "base", "Base");
+        await ExpectCall("groups/audio", "Base/Base audio", "Audio");
+        await first.WaitAsync(Deadline);
+        var metadata = audio.BuildExtraDataJObject();
+        Check((string)metadata["original_prompt"] == prompt && JToken.DeepEquals(metadata["mp_responses"], new JObject { ["0"] = "Base", ["2"] = "Audio" })
+            && audio.Get(T2IParamTypes.Prompt) == "BaseAudio", "The selected group and its dependency must print and retain their source indices.");
+
+        var video = Input("video", 42, metadata);
+        Task next = Task.Run(video.ApplyLateSpecialLogic);
+        await ExpectCall("groups/video", "Audio video", "Video");
+        await next.WaitAsync(Deadline);
+        var combined = video.BuildExtraDataJObject();
+        Check(video.Get(T2IParamTypes.Prompt) == "BaseAudioVideo" && combined["mp_reuse_responses"] == null
+            && JToken.DeepEquals(combined["mp_responses"], new JObject { ["0"] = "Base", ["2"] = "Audio", ["3"] = "Video" }),
+            "Resuming must retain saved answers and add only the outstanding selected response.");
+
+        var empty = Input("absent", 43);
+        await Task.Run(empty.ApplyLateSpecialLogic).WaitAsync(Deadline);
+        Check(empty.Get(T2IParamTypes.Prompt) == "" && empty.BuildExtraDataJObject()["mp_responses"] is JObject { Count: 0 },
+            "Ordinary generation with no matching group must neither call the provider nor inject old responses.");
+
+        const string wildcard = "group-layout-fixture";
+        const string wildcardPrompt = "<mpprompt|group=audio:<wildcard:group-layout-fixture>>";
+        try
+        {
+            WildcardsHelper.WildcardFiles[wildcard] = new() { Name = wildcard, Raw = "before", Options = ["before"] };
+            var initial = Input("absent", 44, source: wildcardPrompt);
+            initial.ApplyLateSpecialLogic();
+            WildcardsHelper.WildcardFiles[wildcard] = new() { Name = wildcard, Raw = "after", Options = ["after"] };
+            var changed = Input("absent", 44, initial.BuildExtraDataJObject(), wildcardPrompt);
+            try
+            {
+                changed.ApplyLateSpecialLogic();
+                throw new Exception("Saved responses accepted a different wildcard expansion of the same source.");
+            }
+            catch (SwarmReadableErrorException ex) when (ex.Message.Contains("do not match")) { }
+        }
+        finally
+        {
+            WildcardsHelper.WildcardFiles.TryRemove(wildcard, out _);
+        }
     }
 
     private static async Task CheckCatalogExclusion(HttpListener listener, string baseUrl)

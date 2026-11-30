@@ -183,12 +183,40 @@ function magicPromptRefineImage(src) {
 
 registerMediaButton('Refine Img', magicPromptRefineImage, 'Refines this image using its finalized prompt', ['image'], true, true);
 
+function mpGenerateWithSavedResponses() {
+    let metadata;
+    try {
+        metadata = JSON.parse(interpretMetadata(currentMetadataVal));
+    } catch { /* Images without readable Swarm metadata cannot be resumed. */ }
+    const extra = metadata?.sui_extra_data;
+    if (typeof extra?.original_prompt !== 'string' || typeof extra.mp_response_layout !== 'string'
+        || !extra.mp_responses || typeof extra.mp_responses !== 'object' || Array.isArray(extra.mp_responses)) {
+        showError('This image has no saved MagicPrompt responses to reuse.');
+        return;
+    }
+    const overrides = { prompt: extra.original_prompt, images: 1 };
+    for (const key of ['seed', 'wildcardseed', 'wildcardseedbehavior']) {
+        overrides[key] = metadata.sui_image_params?.[key] ?? null;
+    }
+    mainGenHandler.doGenerate(overrides, {}, input => {
+        input.extra_metadata ||= {};
+        input.extra_metadata.mp_reuse_responses = JSON.stringify({ layout: extra.mp_response_layout, responses: extra.mp_responses });
+    });
+}
+
+registerMediaButton('Generate with saved MP responses', mpGenerateWithSavedResponses,
+    'Use this image’s original prompt and saved responses. Only Groups selects which remaining tags to run.', ['image'], false, false);
+
 /** Display the captured MP Prompt before Negative Prompt, keeping other variables in place. */
 if (typeof getFormattedMetadataEntries === 'function') {
     const originalGetFormattedMetadataEntries = getFormattedMetadataEntries;
     getFormattedMetadataEntries = function (metadata) {
         const formatted = originalGetFormattedMetadataEntries(metadata);
         const entries = formatted.entries;
+        const layoutIndex = entries.findIndex(entry => entry.id === 'mp_response_layout');
+        if (layoutIndex >= 0) entries.splice(layoutIndex, 1);
+        const responses = entries.find(entry => entry.id === 'mp_responses');
+        if (responses) responses.key = 'MP Responses';
         const decisionsIndex = entries.findIndex(entry => entry.id === 'mp_decisions');
         if (decisionsIndex >= 0) {
             try {
@@ -391,7 +419,7 @@ function mpCompletePipeOptions(prompt, pipe, afterCursor, openings) {
         const char = pipe[i];
         if (quoted && escapeQuotes && char === '\\') i++;
         else if (char === '"') {
-            if (!quoted) escapeQuotes = /^\s*model\s*=/i.test(pipe.slice(start, i));
+            if (!quoted) escapeQuotes = /^\s*(?:model|group)\s*=/i.test(pipe.slice(start, i));
             quoted = !quoted;
         } else if (!quoted && /[:<>|]/.test(char)) {
             openings.lastIndex = prompt.length - pipe.length + i;
@@ -402,16 +430,17 @@ function mpCompletePipeOptions(prompt, pipe, afterCursor, openings) {
         }
     }
     const fragment = pipe.slice(start).trimStart();
-    const assignment = /^(model|print)\s*=\s*(.*)$/is.exec(fragment);
+    const assignment = /^(model|print|group)\s*=\s*(.*)$/is.exec(fragment);
     if (!assignment) {
         if (quoted) return [];
-        const keys = [['model', 'Choose the model for this tag'], ['print', 'Insert the response into the prompt']];
+        const keys = [['model', 'Choose the model for this tag'], ['print', 'Insert the response into the prompt'], ['group', 'Name a group for Only Groups']];
         const suffix = /^[\w.-]*/.exec(afterCursor)[0];
         const equals = /^\s*=/.test(afterCursor.slice(suffix.length)) ? '' : '=';
         return keys.filter(([key]) => !assigned.has(key) && key.startsWith(fragment.toLowerCase()))
             .map(([key, desc]) => mpCompletionRow(prompt, fragment, key + equals, suffix, key + '=', desc)).filter(Boolean);
     }
     const key = assignment[1].toLowerCase();
+    if (key === 'group') return [];
     const partial = assignment[2];
     const query = partial.replace(/^"/, '').toLowerCase();
     // Swarm keeps the text after the caret. Offer only values that can reuse that suffix.

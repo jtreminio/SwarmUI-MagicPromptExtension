@@ -1,4 +1,6 @@
+using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
@@ -8,14 +10,14 @@ using SwarmUI.Utils;
 
 namespace Hartsy.Extensions.MagicPromptExtension;
 
-public partial class PromptHandler
+public class PromptHandler
 {
     // After Swarm expansion only the optional header token and the body remain.
     private static readonly Regex MppromptRegex = new(@"<mpprompt(?:\[([^\]]+)\])?:((?:[^<>]|<[^>]*>)+)>", RegexOptions.Compiled);
     private static readonly Regex InlinePostFilterRegex = new(@"""[^""]+""", RegexOptions.Compiled);
     // Group 1 = optional encoded inline filter, Group 2 = optional user-facing inline filters,
-    // Group 3 = response index.
-    private static readonly Regex MpresponseRegex = new(@"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:(\d+)>", RegexOptions.Compiled);
+    // Both <mpresponse:N> and <mpresponse[N]> capture the original zero-based index.
+    private static readonly Regex MpresponseRegex = new(@"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>", RegexOptions.Compiled);
     private const string InlinePostFilterTokenPrefix = "__mp_inline_post_filter__";
     private readonly PromptCache _cache;
     private readonly T2IRegisteredParam<bool> _paramUseCache;
@@ -76,7 +78,7 @@ public partial class PromptHandler
             }
 
             var encodedFilter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
-            return $"<mpresponse[{InlinePostFilterTokenPrefix}{encodedFilter}]:{match.Groups[3].Value}>";
+            return $"<mpresponse[{InlinePostFilterTokenPrefix}{encodedFilter}]:{match.Groups["index"].Value}>";
         });
 
         return PromptTagSyntax.ProtectLiteralBrackets(normalized, userInput);
@@ -135,10 +137,14 @@ public partial class PromptHandler
             return;
         }
 
+        userInput.ExtraMeta.Remove("mp_responses");
+        userInput.ExtraMeta.Remove("mp_response_layout");
         var matches = MppromptRegex.Matches(prompt);
 
         if (matches.Count == 0)
         {
+            if (userInput.ExtraMeta.Remove("mp_reuse_responses"))
+                throw new SwarmReadableErrorException("MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags.");
             prompt = CleanOrphanedMpresponse(prompt);
             if (disableLlmRequest)
             {
@@ -153,53 +159,121 @@ public partial class PromptHandler
             userInput.ExtraMeta["original_prompt"] = prompt;
         }
 
-        if (!disableLlmRequest && string.IsNullOrWhiteSpace(modelId))
+        var groups = new PromptGroups(userInput.Get(MagicPromptExtension.OnlyGroups, ""));
+        var options = matches.Select(m => PromptTagSyntax.ReadOptions(m.Groups[1].Value, userInput)).ToArray();
+        var bodies = matches.Select(m => PromptTagSyntax.DecodeParsedPrompt(m.Groups[2].Value, userInput)).ToArray();
+        string original = PromptTagSyntax.RestoreLiteralBrackets(bodies[0], userInput);
+        bool resuming = userInput.ExtraMeta.ContainsKey("mp_reuse_responses");
+        bool missingModel = !disableLlmRequest && string.IsNullOrWhiteSpace(modelId);
+        string layout = resuming || !missingModel && !disableLlmRequest ? ResponseLayout(userInput, options, bodies) : null;
+        var saved = ReadSavedResponses(userInput, layout, matches.Count);
+        var responses = new Dictionary<int, string>(saved);
+        bool[] needed = options.Select(o => groups.Matches(o.Group)).ToArray();
+
+        // References can only point backwards. One reverse pass includes every transitive dependency.
+        for (int i = needed.Length - 1; i >= 0; i--)
         {
-            prompt = StripMppromptTags(prompt, userInput);
-            prompt = StripMpresponseTags(prompt);
-            FinalizePrompt(prompt, "", userInput);
+            if (!needed[i] || saved.ContainsKey(i)) continue;
+            foreach (Match reference in MpresponseRegex.Matches(bodies[i]))
+            {
+                if (int.TryParse(reference.Groups["index"].Value, out int index) && index < i) needed[index] = true;
+            }
+        }
+
+        if (missingModel && !resuming)
+        {
+            int ordinal = 0;
+            prompt = MppromptRegex.Replace(prompt, _ =>
+            {
+                int i = ordinal++;
+                return needed[i] ? bodies[i] : "";
+            });
+            FinalizePrompt(StripMpresponseTags(prompt), "", userInput);
             return;
         }
 
-        var firstMppromptContent = PromptTagSyntax.DecodeParsedPrompt(matches[0].Groups[2].Value, userInput);
-        var llmResponses = new List<string>();
         var modelsUsed = new List<string>();
-        PromptRequest request = disableLlmRequest ? null : PrepareRequest(userInput);
-
+        PromptRequest request = null;
         for (int i = 0; i < matches.Count; i++)
         {
-            var match = matches[i];
-            var fullTag = match.Value;
-            var options = PromptTagSyntax.ReadOptions(match.Groups[1].Value, userInput);
-            var mppromptContent = ResolveMpresponseReferences(PromptTagSyntax.DecodeParsedPrompt(match.Groups[2].Value, userInput), llmResponses);
-            string llmResponse;
+            if (!needed[i] || saved.ContainsKey(i)) continue;
+            string content = PromptTagSyntax.RestoreLiteralBrackets(ResolveMpresponseReferences(bodies[i], responses, i), userInput);
+            if (missingModel) throw new SwarmReadableErrorException("MagicPrompt: select an MP Model ID to run the remaining tags.");
             if (disableLlmRequest)
             {
-                llmResponse = ApplyPostFilter(mppromptContent, userInput, options.InlineFilter);
+                responses[i] = ApplyPostFilter(content, userInput, options[i].InlineFilter);
             }
             else
             {
-                var tagModelId = ResolveModel(options.Model, userInput);
-                var effectiveModelId = string.IsNullOrWhiteSpace(tagModelId) ? modelId : tagModelId;
-                modelsUsed.Add(effectiveModelId);
-
-                var variables = PromptTagSyntax.GetTagVariables(match.Groups[2].Value, userInput);
-                llmResponse = GetLlmResponse(mppromptContent, userInput, options.Instruction, effectiveModelId, useCache, i, fullTag, options.InlineFilter, variables, request);
-                if (llmResponse is null)
-                {
-                    // A decision matched. Leave its record for PreGenerateEvent and stop before another LLM call.
-                    return;
-                }
+                string effectiveModel = ResolveModel(options[i].Model, userInput) ?? modelId;
+                modelsUsed.Add(effectiveModel);
+                var variables = PromptTagSyntax.GetTagVariables(matches[i].Groups[2].Value, userInput);
+                string response = GetLlmResponse(content, userInput, options[i].Instruction, effectiveModel, useCache, i,
+                    matches[i].Value, options[i].InlineFilter, variables, request ??= PrepareRequest(userInput), out bool received);
+                if (response is null) return; // Skip If matched.
+                responses[i] = response;
+                if (received) saved[i] = response;
             }
-            llmResponses.Add(llmResponse);
-            prompt = options.Print
-                ? InjectLlmResponse(prompt, fullTag, llmResponse)
-                : prompt.Replace(fullTag, "");
         }
 
         RecordModelsUsed(userInput, modelsUsed);
-        prompt = ResolveMpresponseReferences(prompt, llmResponses, logStandalone: true);
-        FinalizePrompt(prompt, firstMppromptContent, userInput);
+        if (layout != null)
+        {
+            userInput.ExtraMeta["mp_responses"] = JObject.FromObject(saved);
+            userInput.ExtraMeta["mp_response_layout"] = layout;
+        }
+
+        // Replace only source occurrences. Response text can itself contain literal prompt syntax.
+        StringBuilder rendered = new();
+        int start = 0;
+        bool previousPrinted = false;
+        for (int i = 0; i <= matches.Count; i++)
+        {
+            int end = i == matches.Count ? prompt.Length : matches[i].Index;
+            string gap = prompt[start..end];
+            bool print = i < matches.Count && responses.ContainsKey(i) && options[i].Print;
+            if (previousPrinted) gap = Regex.Replace(gap, @"\A[\r\n]+", m => NormalizeLineBreak(m.Value));
+            if (print) gap = Regex.Replace(gap, @"[\r\n]+\z", m => NormalizeLineBreak(m.Value));
+            rendered.Append(string.Join(original, gap.Split("<mporiginal>").Select(part => ResolveMpresponseReferences(part, responses))));
+            if (i == matches.Count) break;
+            if (print) rendered.Append(responses[i].Trim());
+            start = matches[i].Index + matches[i].Length;
+            previousPrinted = print;
+        }
+        FinalizePrompt(rendered.ToString(), null, userInput);
+    }
+
+    // Wildcards and repeats can change the numbering even for the same raw prompt.
+    private static string ResponseLayout(T2IParamInput input, PromptTagOptions[] options, string[] bodies)
+    {
+        var tags = new JArray();
+        for (int i = 0; i < options.Length; i++)
+            tags.Add(new JArray(options[i].OriginalHeader ?? options[i].Instruction, PromptTagSyntax.RestoreLiteralBrackets(bodies[i], input)));
+        string source = new JArray(input.ExtraMeta["original_prompt"], tags).ToString(Newtonsoft.Json.Formatting.None);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
+    }
+
+    private static Dictionary<int, string> ReadSavedResponses(T2IParamInput input, string layout, int count)
+    {
+        Dictionary<int, string> responses = [];
+        if (!input.ExtraMeta.Remove("mp_reuse_responses", out object payload)) return responses;
+        const string error = "MagicPrompt: the selected image's saved responses do not match this prompt and its expanded tags.";
+        JObject data;
+        try
+        {
+            using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(payload as string ?? "")) { DateParseHandling = Newtonsoft.Json.DateParseHandling.None };
+            data = JObject.Load(reader);
+        }
+        catch (Newtonsoft.Json.JsonException) { throw new SwarmReadableErrorException(error); }
+        if (data["layout"]?.Type != JTokenType.String || (string)data["layout"] != layout || data["responses"] is not JObject values)
+            throw new SwarmReadableErrorException(error);
+        foreach (var item in values.Properties())
+        {
+            if (!int.TryParse(item.Name, out int index) || index < 0 || index >= count || index.ToString(System.Globalization.CultureInfo.InvariantCulture) != item.Name
+                || item.Value.Type != JTokenType.String) throw new SwarmReadableErrorException(error);
+            responses.Add(index, (string)item.Value);
+        }
+        return responses;
     }
 
     private PromptRequest PrepareRequest(T2IParamInput userInput)
@@ -215,8 +289,9 @@ public partial class PromptHandler
         return new PromptRequest(response, timeoutMs, backendIdentity, checkDecisions, selection);
     }
 
-    private string GetLlmResponse(string content, T2IParamInput userInput, string instructionId, string modelId, bool useCache, int tagIndex, string fullTag, string inlinePostFilter, IReadOnlyDictionary<string, string> variables, PromptRequest request)
+    private string GetLlmResponse(string content, T2IParamInput userInput, string instructionId, string modelId, bool useCache, int tagIndex, string fullTag, string inlinePostFilter, IReadOnlyDictionary<string, string> variables, PromptRequest request, out bool received)
     {
+        received = false;
         string response = null;
         string error = null;
         JObject decisionMatch = null;
@@ -263,6 +338,7 @@ public partial class PromptHandler
             return HandleFailedResponse(content, userInput, tagIndex, fullTag, error);
         }
 
+        received = true;
         return ApplyPostFilter(response, userInput, inlinePostFilter);
     }
 
@@ -432,28 +508,27 @@ public partial class PromptHandler
     /// <summary>
     /// Resolves mpresponse references within text, substituting with previously obtained LLM responses.
     /// </summary>
-    private static string ResolveMpresponseReferences(string text, List<string> llmResponses, bool logStandalone = false)
+    private static string ResolveMpresponseReferences(string text, IReadOnlyDictionary<int, string> llmResponses, int limit = int.MaxValue)
     {
         return MpresponseRegex.Replace(text, m =>
         {
-            if (!int.TryParse(m.Groups[3].Value, out int refIndex))
+            if (!int.TryParse(m.Groups["index"].Value, out int refIndex))
             {
                 return m.Value;
             }
 
-            if (refIndex >= 0 && refIndex < llmResponses.Count)
+            if (refIndex < limit && llmResponses.TryGetValue(refIndex, out string answer))
             {
                 var inlinePostFilter = m.Groups[2].Success ? m.Groups[2].Value : null;
                 if (m.Groups[1].Success)
                 {
                     TryDecodeInlinePostFilter(m.Groups[1].Value, ref inlinePostFilter);
                 }
-                return ApplyInlinePostFilter(llmResponses[refIndex], inlinePostFilter);
+                return ApplyInlinePostFilter(answer, inlinePostFilter);
             }
 
-            if (logStandalone)
+            if (limit == int.MaxValue)
             {
-                Logs.Warning($"MagicPromptExtension.PromptHandler: <mpresponse:{refIndex}> references invalid index (only {llmResponses.Count} responses available)");
                 return "";
             }
 
@@ -472,27 +547,9 @@ public partial class PromptHandler
         return prompt;
     }
 
-    private static string StripMppromptTags(string prompt, T2IParamInput userInput)
-    {
-        return MppromptRegex.Replace(prompt, m => PromptTagSyntax.DecodeParsedPrompt(m.Groups[2].Value, userInput));
-    }
-
     private static string StripMpresponseTags(string prompt)
     {
         return MpresponseRegex.Replace(prompt, "");
-    }
-
-    private static string InjectLlmResponse(string prompt, string fullTag, string response)
-    {
-        var replacement = response.Trim();
-        var pattern = $@"(?<before>(?:\r\n|\r|\n)+)?{Regex.Escape(fullTag)}(?<after>(?:\r\n|\r|\n)+)?";
-
-        return Regex.Replace(prompt, pattern, match =>
-        {
-            var before = NormalizeLineBreak(match.Groups["before"].Value);
-            var after = NormalizeLineBreak(match.Groups["after"].Value);
-            return $"{before}{replacement}{after}";
-        });
     }
 
     private static string NormalizeLineBreak(string lineBreaks)
@@ -569,6 +626,6 @@ public partial class PromptHandler
             userInput.Set(T2IParamTypes.NegativePrompt, PromptTagSyntax.RestoreParsedPrompts(negativePrompt, userInput));
         }
         PromptTagSyntax.ClearParsingState(userInput);
-        userInput.Set(T2IParamTypes.Prompt, prompt.Replace("<mporiginal>", originalMpprompt).Trim());
+        userInput.Set(T2IParamTypes.Prompt, (originalMpprompt == null ? prompt : prompt.Replace("<mporiginal>", originalMpprompt)).Trim());
     }
 }

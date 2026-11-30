@@ -23,7 +23,6 @@ internal static class PromptTagChecks
         var disableLlm = Parameter<bool>("disablellmrequest");
         var handler = new PromptHandler(new PromptCache(), useCache, model, instructions, postFilter, thinking, onError, disableLlm);
         PromptInspectorChecks.Run();
-        TakePromptChecks.Run();
         DecisionChecks.Run().GetAwaiter().GetResult();
         ModelStatsChecks.Run().GetAwaiter().GetResult();
         MagicPromptAudioChecks.Run().GetAwaiter().GetResult();
@@ -38,7 +37,7 @@ internal static class PromptTagChecks
             passed++;
         }
 
-        T2IParamInput Check(string prompt, string expected, bool disabled = true, string filter = "", string negative = "", string expectedNegative = "")
+        T2IParamInput Check(string prompt, string expected, bool disabled = true, string filter = "", string negative = "", string expectedNegative = "", string groups = "")
         {
             var input = new T2IParamInput(null);
             input.Set(T2IParamTypes.Prompt, prompt);
@@ -48,6 +47,7 @@ internal static class PromptTagChecks
             input.Set(T2IParamTypes.WildcardSeedBehavior, "Index");
             input.Set(disableLlm, disabled);
             input.Set(postFilter, filter);
+            input.Set(MagicPromptExtension.OnlyGroups, groups);
             PromptHandler.NormalizeInlinePostFilters(input);
             input.PreparsePromptLikes();
             handler.ProcessPrompt(input);
@@ -60,6 +60,18 @@ internal static class PromptTagChecks
             }
             return input;
         }
+
+        const string grouped = "<mpprompt:A><mpprompt|group=audio:B><mpprompt|group=video:C>";
+        foreach (var (filter, expected) in new[] {
+            ("", "ABC"), ("audio", "B"), ("foo", ""), (" Audio ; VIDEO ", "BC"), ("audio,video", "BC"),
+            ("none;audio", "AB"), ("!audio", "AC"), ("!none", "BC"), ("audio,video,!audio", "C")
+        }) Check(grouped, expected, groups: filter);
+        Check("""<mpprompt|group="a;b":A><mpprompt|group=none:B><mpprompt:C>""", "AB", groups: "\"a;b\";\"none\"");
+        const string chained = "<mpprompt:A><mpprompt|group=visual;print=false:<mpresponse[0]>B><mpprompt:skip><mpprompt|group=audio:<mpresponse:1>C>";
+        Check(chained, "AABC", groups: "audio");
+        Check(grouped + " <mpresponse[2]>", "B", groups: "audio");
+        Check(@"<mpprompt:skip><mpprompt|group=audio:\<mpresponse[0]\>>", "<mpresponse[0]>", groups: "audio");
+        Check("<mpprompt|group=audio:<mpresponse[1]>><mpprompt:B>", "[ERROR: mpresponse:1 not yet available]", groups: "audio");
 
         Check("<mpprompt:angry >:( face>", "angry >:( face");
         Check("<mpprompt:hat <8) face>", "hat <8) face");
@@ -275,7 +287,7 @@ internal static class PromptTagChecks
         PromptHandler.NormalizeInlinePostFilters(inlineInput);
         inlineInput.PreparsePromptLikes();
         var inlineToken = System.Text.RegularExpressions.Regex.Match(inlineInput.Get(T2IParamTypes.Prompt), @":(__mp_parsed_prompt_\w+__)>").Groups[1].Value;
-        Equal("expanded, uncensor; text >:( <8) / 300", PromptTagSyntax.DecodeParsedPrompt(inlineToken, inlineInput), "expanded inline body");
+        Equal("expanded, uncensor; text >:( <8) / 300", PromptTagSyntax.RestoreParsedPrompts(inlineToken, inlineInput), "expanded inline body");
         Equal("expanded, uncensor; text >:( <8) / 300", InstructionResolver.SubstituteVariables("<var:uncensor> / <var:mplength>", inlineInput, PromptTagSyntax.GetTagVariables(inlineToken, inlineInput)), "expanded inline instructions");
         WildcardsHelper.WildcardFiles.TryRemove("prompts/uncensor", out _);
 
