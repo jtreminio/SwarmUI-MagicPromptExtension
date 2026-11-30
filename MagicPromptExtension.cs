@@ -43,6 +43,8 @@ public class MagicPromptExtension : Extension
         ScriptFiles.Add("Assets/modeldropdown.js");
         ScriptFiles.Add("Assets/prompthistory.js");
         ScriptFiles.Add("Assets/stats.js");
+        ScriptFiles.Add("Assets/inspector.js");
+        StyleSheetFiles.Add("Assets/inspector.css");
         StyleSheetFiles.Add("Assets/settings.css");
         StyleSheetFiles.Add("Assets/stats.css");
         StyleSheetFiles.Add("Assets/modeldropdown.css");

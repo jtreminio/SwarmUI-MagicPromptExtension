@@ -4,6 +4,14 @@ Prompt rewriting tools integrated into SwarmUI’s Generate tab. This fork focus
 
 Supported providers are **OpenRouter** and **OpenAI-compatible local APIs**. There is no dedicated MagicPrompt page, chat, vision mode, image captioning, Enhance Prompt button, or Magic Vision button. Ollama’s native API and direct OpenAI/ChatGPT integration are no longer supported.
 
+## Inspect a raw prompt
+
+Open **Generate → Magic Prompt Auto Enable → Inspect prompt**. The editor starts with a copy of the current prompt. Paste or edit text to see its nested tags and literal text. Select any piece or diagnostic to highlight its source. The inspector checks tag structure on your SwarmUI server using its registered tags. Wildcards, model calls, and generation are never executed.
+
+On an early close, the editor underlines the matching opener and the closing character. Expand outline rows to inspect nested expressions. If a standalone final delimiter can close that same tag, **Preview fix** highlights the text that would join the request. **Apply to scratch prompt** edits the inspector copy.
+
+Inside an `<mpprompt:...>`, a literal reference such as `<Subject 1>` can close the tag early. Use an explicit ending to keep the entire body together, for example `<mpprompt:Keep <Subject 1> in frame.></mpprompt>`.
+
 ## Setup
 
 Install this extension in `SwarmUI/src/Extensions`, restart SwarmUI, and reload the browser. Open **Magic Prompt Auto Enable → MagicPrompt Settings** in the Generate sidebar.

@@ -70,7 +70,7 @@ internal static class PromptTagSyntax
         return protectedPrompt;
     }
 
-    internal static int FindMppromptEnd(string prompt, int start, out int closingLength)
+    internal static int FindMppromptEnd(string prompt, int start, out int closingLength, Dictionary<int, int> nestedEnds = null)
     {
         int end = -1;
         closingLength = 1;
@@ -87,7 +87,7 @@ internal static class PromptTagSyntax
                 {
                     break;
                 }
-                int nestedEnd = FindNestedTagEnd(prompt, i);
+                int nestedEnd = nestedEnds?.GetValueOrDefault(i, -1) ?? FindNestedTagEnd(prompt, i);
                 if (nestedEnd >= 0)
                 {
                     i = nestedEnd;
@@ -109,7 +109,7 @@ internal static class PromptTagSyntax
         return end;
     }
 
-    private static bool IsGreaterThanEmote(string prompt, int index)
+    internal static bool IsGreaterThanEmote(string prompt, int index)
     {
         Match emote = GreaterThanEmoteRegex.Match(prompt, index);
         return emote.Success && emote.Index == index;
@@ -123,6 +123,35 @@ internal static class PromptTagSyntax
             || T2IPromptHandling.PromptTagPostProcessors.ContainsKey(prefix)
             || PromptRegion.CustomPartPrefixes.Contains(prefix)
             || prefix == "mporiginal";
+    }
+
+    /// <summary>Index nested delimiters once for live inspection, including partially typed and unclosed tags.</summary>
+    internal static Dictionary<int, int> IndexNestedTagEnds(string prompt)
+    {
+        Dictionary<int, int> ends = new();
+        // next[i] is the first closing delimiter visible to a caller scanning from i.
+        // A complete child hides its delimiters. An incomplete child leaves them visible.
+        int[] next = new int[prompt.Length + 1];
+        next[^1] = -1;
+        for (int i = prompt.Length - 1; i >= 0; i--)
+        {
+            next[i] = next[i + 1];
+            if (prompt[i] == '\\' && i + 1 < prompt.Length && prompt[i + 1] is '<' or '>')
+                next[i] = next[i + 2];
+            else if (prompt[i] == '>' && !IsGreaterThanEmote(prompt, i))
+                next[i] = i;
+            else if (prompt[i] == '<')
+            {
+                Match header = TagHeaderRegex.Match(prompt, i);
+                if (header.Success && IsRegisteredPrefix(header.Groups[1].Value))
+                {
+                    int close = next[i + header.Length];
+                    ends[i] = close;
+                    if (close >= 0) next[i] = next[close + 1];
+                }
+            }
+        }
+        return ends;
     }
 
     internal static int FindNestedTagEnd(string prompt, int start, int depth = 0)

@@ -42,6 +42,7 @@ public class MagicPromptAPI
         API.RegisterAPICall(LLMAPICalls.GetMagicPromptModels, true, MagicPromptPermissions.PermGetModels);
         API.RegisterAPICall(OpenRouterDecisions.GetMagicPromptDecisionModels, true, MagicPromptPermissions.PermGetModels);
         API.RegisterAPICall(MagicPromptResolveTake, true, Permissions.BasicImageGeneration);
+        API.RegisterAPICall(InspectMagicPrompt, false, Permissions.BasicImageGeneration);
         API.RegisterAPICall(GetMagicPromptStats, false, MagicPromptPermissions.PermReadStats);
         API.RegisterAPICall(ResetMagicPromptStats, false, MagicPromptPermissions.PermResetStats);
         // All key types must be added to the accepted list first
@@ -97,6 +98,8 @@ public class MagicPromptAPI
             return Task.FromResult(CreateErrorResponse("MagicPrompt could not verify the interview take. See SwarmUI logs."));
         }
     }
+
+    public static Task<JObject> InspectMagicPrompt(string prompt) => Task.FromResult(PromptInspector.Inspect(prompt ?? ""));
 
     public static Task<JObject> ClearMagicPromptCache()
     {

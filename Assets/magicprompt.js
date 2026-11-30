@@ -96,6 +96,8 @@ function addSidebarSettingsLink() {
         }
         group.append(createDiv(linkId, 'keep_group_visible',
             `<button type="button" class="basic-button" onclick="showSettingsModal()">MagicPrompt Settings</button>`));
+        group.append(createDiv('magicprompt_inspector_link', 'keep_group_visible',
+            `<button type="button" class="basic-button" onclick="mpShowInspector(this)">Inspect prompt</button>`));
         group.append(createDiv('magicprompt_stats_link', 'keep_group_visible',
             `<button type="button" class="basic-button" onclick="mpShowStats(this)">Stats</button>`));
     };

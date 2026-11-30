@@ -1,6 +1,6 @@
 <!doctype html><html><head><meta charset="utf-8"><title>MagicPrompt UI test fixture</title><link rel="icon" href="data:,"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/swarm/css/bootstrap.min.css"><link rel="stylesheet" href="/swarm/css/site.css"><link rel="stylesheet" href="/swarm/css/genpage.css"><link rel="stylesheet" href="/swarm/css/themes/modern.css"><link rel="stylesheet" href="/swarm/css/themes/modern_dark.css">
-<link rel="stylesheet" href="/Assets/modeldropdown.css"><link rel="stylesheet" href="/Assets/settings.css"><link rel="stylesheet" href="/Assets/stats.css"><link rel="stylesheet" href="/Assets/prompthistory.css">
+<link rel="stylesheet" href="/Assets/modeldropdown.css"><link rel="stylesheet" href="/Assets/settings.css"><link rel="stylesheet" href="/Assets/inspector.css"><link rel="stylesheet" href="/Assets/stats.css"><link rel="stylesheet" href="/Assets/prompthistory.css">
 <style>body {font-family:Arial,sans-serif;padding:24px;background:var(--background);color:var(--text)} .fixture-background {max-width:900px;margin:auto;opacity:.7} textarea{width:100%}</style>
 <script src="/swarm/js/lib/jquery.min.js"></script><script src="/swarm/js/lib/bootstrap.min.js"></script>
 <script>
@@ -105,5 +105,5 @@ window.genericRequest=(route,payload,done,depth,fail)=>{
  },20);
 };
 </script>
-<script src="/swarm/js/genpage/helpers/ui_improvements.js"></script><script src="/Assets/magicprompt.js"></script><script src="/Assets/settings.js"></script><script src="/Assets/modeldropdown.js"></script><script src="/Assets/prompthistory.js"></script><script src="/Assets/stats.js"></script>
+<script src="/swarm/js/genpage/helpers/ui_improvements.js"></script><script src="/Assets/magicprompt.js"></script><script src="/Assets/settings.js"></script><script src="/Assets/modeldropdown.js"></script><script src="/Assets/prompthistory.js"></script><script src="/Assets/stats.js"></script><script src="/Assets/inspector.js"></script>
 </head><body><main id="main_inputs_area" class="fixture-background"><h2>Generate</h2><div id="input_group_content_magicpromptautoenable"></div><textarea id="alt_prompt_textbox" rows="5">Current prompt</textarea><textarea id="input_prompt" hidden></textarea><select id="input_mpmodelid"><option value="google/model-a">Google: Fast model</option></select><select id="input_mpinstructions"><option value="custom-2">Illustration 3</option></select><select id="input_mpdecisionmodelid"><option value="">Settings default</option></select><select id="input_mpdecisionquestion"></select></main></body></html>

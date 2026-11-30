@@ -9,10 +9,11 @@ internal sealed class PromptTagOptions
     internal string Positional;
     internal Dictionary<string, string> Variables = new();
 
-    internal static PromptTagOptions Parse(string header)
+    internal static PromptTagOptions Parse(string header, bool indexNestedTags = false)
     {
         header ??= "";
         List<string> parts = new();
+        Dictionary<int, int> nestedEnds = null;
         bool quoted = false;
         int start = 0;
         for (int i = 0; i < header.Length; i++)
@@ -23,7 +24,9 @@ internal sealed class PromptTagOptions
             }
             else if (!quoted && header[i] == '<')
             {
-                int tagEnd = PromptTagSyntax.FindNestedTagEnd(header, i);
+                int tagEnd = indexNestedTags
+                    ? (nestedEnds ??= PromptTagSyntax.IndexNestedTagEnds(header)).GetValueOrDefault(i, -1)
+                    : PromptTagSyntax.FindNestedTagEnd(header, i);
                 if (tagEnd >= 0)
                 {
                     i = tagEnd;

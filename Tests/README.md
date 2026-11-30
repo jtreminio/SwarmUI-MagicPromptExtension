@@ -25,6 +25,7 @@ For browser regression checks, serve the isolated fixture (requires the parent S
 ```sh
 python3 Tests/ui-fixture.py
 playwright-cli -s=magicprompt-tests open http://127.0.0.1:8767 --browser=chromium
+playwright-cli -s=magicprompt-tests run-code --filename=Tests/inspector-ui.browser.js
 playwright-cli -s=magicprompt-tests run-code --filename=Tests/dropdowns-ui.browser.js
 playwright-cli -s=magicprompt-tests run-code --filename=Tests/model-order-ui.browser.js
 playwright-cli -s=magicprompt-tests run-code --filename=Tests/model-style-ui.browser.js
