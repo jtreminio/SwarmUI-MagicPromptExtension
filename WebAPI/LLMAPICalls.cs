@@ -1,4 +1,5 @@
 using Newtonsoft.Json.Linq;
+using System.Buffers.Text;
 using System.Text.Json;
 using SwarmUI.Utils;
 using SwarmUI.WebAPI;
@@ -353,17 +354,25 @@ public class LLMAPICalls : MagicPromptAPI
                 return CreateErrorResponse("Request data is null");
             }
             interruptToken.ThrowIfCancellationRequested();
-            // Safely parse message content
-            JToken messageContentToken = requestData["messageContent"];
-            if (messageContentToken == null)
+            if (requestData["messageContent"] is not JObject messageContentToken)
             {
                 return CreateErrorResponse("Message content is missing");
             }
-            // Create message content with explicit parsing
             MessageContent messageContent = new()
             {
                 Text = messageContentToken["text"]?.ToString()
             };
+            if (messageContentToken.TryGetValue("audio", out JToken audio))
+            {
+                if (audio is not JObject audioObject ||
+                    audioObject["data"] is not JValue { Type: JTokenType.String, Value: string data } ||
+                    audioObject["format"] is not JValue { Type: JTokenType.String, Value: string format } ||
+                    format is not ("wav" or "mp3") || !Base64.IsValid(data, out int decodedLength) || decodedLength == 0)
+                {
+                    return CreateErrorResponse("Audio must contain raw base64 data and a format of wav or mp3.");
+                }
+                messageContent.Audio = new AudioInput(data, format);
+            }
             string modelId = requestData["modelId"]?.ToString();
             string action = requestData["action"]?.ToString()?.ToLower() ?? "prompt";
             string thinking = NormalizeThinking(requestData["thinking"]?.ToString());
@@ -371,7 +380,7 @@ public class LLMAPICalls : MagicPromptAPI
             {
                 return CreateErrorResponse("Model ID is missing");
             }
-            if (action != "random-prompt" && string.IsNullOrEmpty(messageContent.Text))
+            if (action != "random-prompt" && string.IsNullOrEmpty(messageContent.Text) && messageContent.Audio == null)
             {
                 return CreateErrorResponse("Message content is missing");
             }
@@ -389,15 +398,8 @@ public class LLMAPICalls : MagicPromptAPI
                 return CreateErrorResponse("Configuration not found. Please check your settings.");
             }
             string backend = settings["backend"].ToString().ToLowerInvariant();
-            string endpoint = GetEndpoint(backend, settings, "chat");
-            if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri) || uri.Scheme is not ("http" or "https"))
-            {
-                return CreateErrorResponse($"Failed to get endpoint for {backend}");
-            }
-            // Get the instructions from the request if provided
             string clientProvidedInstructions = messageContentToken["instructions"]?.ToString();
 
-            // Only perform server-side lookup if client didn't provide instructions
             if (string.IsNullOrEmpty(clientProvidedInstructions))
             {
                 clientProvidedInstructions = action switch
@@ -410,14 +412,6 @@ public class LLMAPICalls : MagicPromptAPI
             }
             messageContent.Instructions = clientProvidedInstructions;
             messageContent.Text = $"{messageContent.Text}";
-            // Create request with proper headers and body
-            using HttpRequestMessage request = new(HttpMethod.Post, uri);
-            if (!ConfigureRequest(request, backend, settings, session, out string error))
-            {
-                Logs.Error($"MagicPromptExtension.LLMAPICalls: {error}");
-                return CreateErrorResponse(error);
-            }
-            // Add request body using BackendSchema
             object requestBody;
             try
             {
@@ -425,9 +419,18 @@ public class LLMAPICalls : MagicPromptAPI
             }
             catch (ArgumentException ex)
             {
-                // Typically thrown for request validation issues.
-                Logs.Error($"MagicPromptExtension.LLMAPICalls: Request build error for {backend}: {ex.Message}");
-                return CreateErrorResponse(ErrorHandler.FormatErrorMessage(ErrorType.UnsupportedParameterImage, ex.Message, backend));
+                return CreateErrorResponse(ex.Message);
+            }
+            string endpoint = GetEndpoint(backend, settings, "chat");
+            if (!Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri) || uri.Scheme is not ("http" or "https"))
+            {
+                return CreateErrorResponse($"Failed to get endpoint for {backend}");
+            }
+            using HttpRequestMessage request = new(HttpMethod.Post, uri);
+            if (!ConfigureRequest(request, backend, settings, session, out string error))
+            {
+                Logs.Error($"MagicPromptExtension.LLMAPICalls: {error}");
+                return CreateErrorResponse(error);
             }
             string jsonContent = JsonSerializer.Serialize(requestBody);
             request.Content = new StringContent(jsonContent, Encoding.UTF8, "application/json");
@@ -469,7 +472,7 @@ public class LLMAPICalls : MagicPromptAPI
                     string llmResponse = await DeserializeResponse(response, backend);
                     if (!string.IsNullOrWhiteSpace(llmResponse))
                     {
-                        JObject result = CreateSuccessResponse(llmResponse);
+                        JObject result = CreateSuccessResponse(llmResponse, audioInputSent: messageContent.Audio != null);
                         if (includeDecisionSource)
                         {
                             DecisionEvaluator.CaptureSource(result, responseContent, endpoint, backend, modelId, latency);

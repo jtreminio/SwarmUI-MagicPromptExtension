@@ -138,9 +138,12 @@ public class MagicPromptAPI
                     OpenRouterResponse openRouterResponse = JsonConvert.DeserializeObject<OpenRouterResponse>(responseContent);
                     if (openRouterResponse?.Choices != null && openRouterResponse.Choices.Count > 0)
                     {
-                        // Check if the response was cut off due to token limits
-                        if (openRouterResponse.Choices[0].FinishReason == "length" ||
-                            openRouterResponse.Choices[0].NativeFinishReason == "length")
+                        OpenRouterChoice choice = openRouterResponse.Choices[0];
+                        if (choice.Error != null || choice.FinishReason == "error")
+                        {
+                            throw new InvalidOperationException(choice.Error?.Message ?? "OpenRouter could not complete this request.");
+                        }
+                        if (choice.FinishReason == "length" || choice.NativeFinishReason == "length")
                         {
                             Logs.Warning($"OpenRouter response was cut off due to token limit. Model: {openRouterResponse.Model}");
                             throw new InvalidOperationException(
@@ -149,7 +152,7 @@ public class MagicPromptAPI
                                 "openrouter")
                             );
                         }
-                        OpenRouterMessage message = openRouterResponse.Choices[0].Message;
+                        OpenRouterMessage message = choice.Message;
                         if (message != null)
                         {
                             // Handle both string and object content
@@ -299,17 +302,20 @@ public class MagicPromptAPI
         }
     }
 
-    /// <summary>Creates a JSON object for a success, includes models and config data.</summary>
-    /// <returns>The success bool, models, and config data to the JavaScript function that called it.</returns>
-    public static JObject CreateSuccessResponse(string response, List<ModelData> models = null, JObject settings = null)
+    public static JObject CreateSuccessResponse(string response, List<ModelData> models = null, JObject settings = null, bool audioInputSent = false)
     {
-        return new JObject
+        JObject result = new()
         {
             ["success"] = true,
             ["response"] = response,
             ["models"] = models != null ? JArray.FromObject(models) : null,
             ["settings"] = settings
         };
+        if (audioInputSent)
+        {
+            result["audioInputSent"] = true;
+        }
+        return result;
     }
 
     /// <summary>Creates a JSON object for a failure, includes the error message.</summary>

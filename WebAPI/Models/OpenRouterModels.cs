@@ -100,6 +100,9 @@ public class OpenRouterChoice
 
     [JsonProperty("message")]
     public OpenRouterMessage Message { get; set; }
+
+    [JsonProperty("error")]
+    public OpenRouterErrorDetails Error { get; set; }
 }
 
 public class OpenRouterMessage

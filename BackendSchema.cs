@@ -1,13 +1,16 @@
 namespace Hartsy.Extensions.MagicPromptExtension;
 
-/// <summary>Text prompt request bodies for supported providers.</summary>
+/// <summary>Prompt request bodies for supported providers.</summary>
 public static class BackendSchema
 {
     public class MessageContent
     {
         public string Text { get; set; }
         public string Instructions { get; set; }
+        public AudioInput Audio { get; set; }
     }
+
+    public sealed record AudioInput(string Data, string Format);
 
     public static string NormalizeThinking(string thinking) => thinking?.Trim().ToLowerInvariant() switch
     {
@@ -34,7 +37,22 @@ public static class BackendSchema
         {
             messages.Add(new { role = "system", content = content.Instructions });
         }
-        messages.Add(new { role = "user", content = content.Text });
+        object userContent = content.Text;
+        if (content.Audio is AudioInput audio)
+        {
+            if (type != "openrouter")
+            {
+                throw new ArgumentException("Audio input requires the OpenRouter backend.");
+            }
+            List<object> parts = [];
+            if (!string.IsNullOrEmpty(content.Text))
+            {
+                parts.Add(new { type = "text", text = content.Text });
+            }
+            parts.Add(new { type = "input_audio", input_audio = new { data = audio.Data, format = audio.Format } });
+            userContent = parts;
+        }
+        messages.Add(new { role = "user", content = userContent });
         Dictionary<string, object> body = new()
         {
             ["model"] = model,
