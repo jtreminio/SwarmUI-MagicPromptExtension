@@ -186,7 +186,7 @@ public static class ModelListProvider
 
         try
         {
-            var list = new List<string>();
+            var titles = new Dictionary<string, string>();
             var response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
             var settings = response?["settings"] as JObject;
             var instructions = settings?["instructions"] as JObject;
@@ -194,7 +194,7 @@ public static class ModelListProvider
             var prompt = instructions?["prompt"]?.ToString();
             if (!string.IsNullOrWhiteSpace(prompt))
             {
-                list.Add("prompt///Default prompt");
+                titles["prompt"] = "Default prompt";
             }
 
             var custom = instructions?["custom"] as JObject;
@@ -205,12 +205,16 @@ public static class ModelListProvider
                     var title = prop.Value?["title"]?.ToString();
                     if (!string.IsNullOrEmpty(title))
                     {
-                        list.Add($"{prop.Name}///{title}");
+                        titles[prop.Name] = title;
                     }
                 }
             }
 
-            return list.Count > 0 ? list : defaultResponse;
+            if (titles.Count == 0) return defaultResponse;
+            var savedOrder = (settings?["instructionOrder"] as JArray)?.OfType<JValue>()
+                .Where(value => value.Type == JTokenType.String).Select(value => value.ToString()) ?? [];
+            return savedOrder.Concat(titles.Keys).Distinct().Where(titles.ContainsKey)
+                .Select(id => $"{id}///{titles[id]}").ToList();
         }
         catch
         {

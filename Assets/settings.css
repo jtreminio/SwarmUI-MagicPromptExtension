@@ -32,6 +32,20 @@
 .mp-settings .mp-instruction-choice { text-align: left; overflow-wrap: anywhere; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 5px; padding: .65rem .7rem; }
 .mp-settings .mp-instruction-choice:hover { background: var(--background-gray); }
 .mp-settings .mp-instruction-choice[aria-pressed="true"] { border-color: var(--emphasis); background: var(--background-gray); }
+.mp-settings .mp-instruction-row { display: flex; position: relative; flex: none; align-items: stretch; border: 1px solid transparent; border-radius: 5px; }
+.mp-settings .mp-instruction-row:has([aria-pressed="true"]) { border-color: var(--emphasis); background: var(--background-gray); }
+.mp-settings .mp-instruction-row .mp-instruction-choice { flex: 1; min-width: 0; padding-left: .25rem; border: 0; }
+.mp-settings .mp-instruction-handle { display: grid; place-items: center; width: 1.8rem; flex: none; padding: 0; color: var(--text-soft, var(--text)); background: transparent; border: 0; cursor: grab; touch-action: none; user-select: none; }
+.mp-settings .mp-instruction-handle::before { content: ''; width: 10px; height: 15px; background: radial-gradient(circle, currentColor 1.35px, transparent 1.6px) 0 0 / 5px 5px; }
+.mp-settings .mp-instruction-row :focus-visible { outline-offset: -2px; }
+.mp-settings .mp-dragging { opacity: .55; }
+.mp-settings .mp-dragging .mp-instruction-handle { cursor: grabbing; }
+.mp-settings .mp-instruction-row[data-drop]::after { content: ''; position: absolute; inset-inline: 0; height: 2px; background: var(--emphasis); pointer-events: none; }
+.mp-settings .mp-instruction-row[data-drop="before"]::after { top: -1px; }
+.mp-settings .mp-instruction-row[data-drop="after"]::after { bottom: -1px; }
+@media (pointer: coarse) {
+    .mp-settings .mp-instruction-handle { width: 44px; min-height: 44px; }
+}
 .mp-settings .mp-editor { min-width: 0; }
 .mp-settings .mp-content-field textarea { min-height: 250px; resize: vertical; line-height: 1.5; font-family: var(--font-monospace, monospace); font-size: .9rem; }
 .mp-settings .mp-ai-generator { margin-top: 1rem; border-top: 1px solid var(--border-color); padding-top: .8rem; }

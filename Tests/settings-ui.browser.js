@@ -50,6 +50,13 @@ async page => {
   await page.getByRole('button',{name:'New instruction',exact:true}).click();
   await page.locator('#mpInstructionTitle').fill('Browser regression');
   await page.locator('#mpInstructionContent').fill('Preserve this exact custom instruction.');
+  const instructionList = page.locator('#mpInstructionList');
+  const choices = instructionList.locator('.mp-instruction-choice');
+  const cinematicHandle = instructionList.getByRole('button',{name:/^Move Cinematic 1 \(/});
+  await cinematicHandle.dragTo(instructionList.getByRole('button',{name:'Default prompt',exact:true}), {targetPosition:{x:10,y:4}});
+  check(await choices.first().textContent() === 'Cinematic 1','Drag did not put the custom instruction above the built-ins');
+  check(await page.locator('#mpInstructionTitle').inputValue() === 'Browser regression','Drag changed the open editor');
+  check(await page.locator('#mpInstructionContent').inputValue() === 'Preserve this exact custom instruction.','Drag lost the editor draft');
   check(await page.locator('.modal-backdrop').count() === 1,'Instruction editor added a backdrop');
   await page.getByRole('tab',{name:'Models',exact:true}).click();
   await page.locator('#mpBlockedModelsTrigger').click();
@@ -80,9 +87,17 @@ async page => {
   await page.waitForFunction(()=>document.querySelectorAll('.modal-backdrop').length===0);
   check(await page.locator('.modal-backdrop').count()===0,'Backdrop remained after save');
   check(await page.evaluate(()=>Object.values(testSettings.instructions.custom).some(i=>i.title==='Browser regression'&&i.content==='Preserve this exact custom instruction.')),'Instruction not persisted');
+  const picker = page.locator('#input_mpinstructions');
+  check(await picker.locator('option').first().getAttribute('value') === 'custom-0','Saved order missing from Generate');
+  check(await picker.inputValue() === 'custom-2','Reordering switched the active Generate instruction');
   for(let i=0;i<3;i++){
     await page.locator('#magicprompt_sidebar_settings_link button').click();
     await page.getByRole('tab',{name:'Instructions',exact:true}).click();
+    check(await choices.first().textContent() === 'Cinematic 1','Saved order changed on reopen');
+    await page.locator('#mpInstructionSearch').fill('cinematic');
+    await cinematicHandle.press('ArrowDown');
+    check(await choices.first().textContent() === 'Cinematic 6','Keyboard reorder with search failed');
+    await page.locator('#mpInstructionSearch').fill('');
     await page.getByRole('button',{name:'Browser regression',exact:true}).click();
     await page.locator('#mpInstructionContent').fill('Discard this change');
     await page.getByRole('button',{name:'Cancel',exact:true}).click();

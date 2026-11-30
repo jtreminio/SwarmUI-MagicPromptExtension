@@ -207,7 +207,7 @@ function updateModelListOnLeft(preserveSelection = true) {
             if (id === 'randomprompt' || id === 'instructiongen') continue;
             instructions.add(new Option(instruction.title, id));
         }
-        if ([...instructions.options].some(option => option.value === previous)) instructions.value = previous;
+        instructions.value = [...instructions.options].some(option => option.value === previous) ? previous : 'prompt';
         triggerChangeFor(instructions);
     }
     mpRefreshDecisionControls();
@@ -424,10 +424,12 @@ Object.assign(MP, {
 });
 
 function mpInstructionEntries(settings = mpCurrentSettings()) {
-    return [
+    const entries = new Map([
         ...Object.entries(MP_BUILTINS).map(([id, title]) => [id, { title, content: settings.instructions[id] || '', tooltip: '' }]),
         ...Object.entries(settings.instructions.custom).filter(([, instruction]) => instruction && !instruction.deleted)
-    ];
+    ]);
+    const order = Array.isArray(settings.instructionOrder) ? settings.instructionOrder : [];
+    return [...new Set([...order, ...entries.keys()])].filter(id => entries.has(id)).map(id => [id, entries.get(id)]);
 }
 
 function getInstructionContent(id) {
@@ -608,7 +610,7 @@ function initSettingsModal() {
             <p class="mp-muted">Search by model name or ID. Remove a selection to undo a preference. Prices are USD per million output tokens.</p>
           </section>
           <section id="mpPanelInstructions" role="tabpanel" aria-labelledby="mpTabInstructions" hidden>
-            <div class="mp-section-heading"><div><h6>Instruction library</h6><p class="mp-muted">Select an instruction to edit its name and system prompt.</p></div><div class="mp-toolbar">
+            <div class="mp-section-heading"><div><h6>Instruction library</h6><p class="mp-muted">Select an instruction to edit it. Drag its handle to reorder.</p></div><div class="mp-toolbar">
               <button type="button" class="basic-button" id="mpImport">Import</button><button type="button" class="basic-button" id="mpExportAll">Export all</button><button type="button" class="basic-button mp-primary" id="mpNewInstruction">New instruction</button>
               <input type="file" id="mpImportFile" accept="application/json,.json" hidden></div></div>
             <div class="mp-library"><div class="mp-library-sidebar"><label class="visually-hidden" for="mpInstructionSearch">Search instructions</label><input type="search" class="form-control" id="mpInstructionSearch" placeholder="Search instructions"><div id="mpInstructionList" class="mp-instruction-list" aria-label="Instructions"></div></div>
@@ -859,6 +861,77 @@ function mpCaptureInstruction() {
         });
     }
 }
+function mpMoveInstruction(row, target, after) {
+    if (!target || target === row) return;
+    const id = row.dataset.id;
+    const order = mpInstructionEntries().map(([key]) => key).filter(key => key !== id);
+    const index = order.indexOf(target.dataset.id) + Number(after);
+    order.splice(index, 0, id);
+    mpSettingsDraft.instructionOrder = order;
+    if (after) target.after(row);
+    else target.before(row);
+    row.querySelector('.mp-instruction-handle').focus();
+    mpSettingsStatus(`Moved ${row.textContent} to position ${index + 1} of ${order.length}.`);
+}
+
+function mpStartInstructionDrag(event) {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const handle = event.currentTarget;
+    const row = handle.parentElement;
+    const list = row.parentElement;
+    const pointer = event.pointerId;
+    let x = event.clientX, y = event.clientY;
+    let target, after, frame;
+
+    function updateTarget() {
+        target?.removeAttribute('data-drop');
+        target = null;
+        const bounds = list.getBoundingClientRect();
+        if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return;
+        // Include the gaps between rows as drop targets.
+        target = [...list.children].find(item => item.getBoundingClientRect().bottom >= y) || list.lastElementChild;
+        if (target === row) return;
+        const box = target.getBoundingClientRect();
+        after = y >= box.top + box.height / 2;
+        target.dataset.drop = after ? 'after' : 'before';
+    }
+
+    function track() {
+        updateTarget();
+        if (!target) return;
+        const bounds = list.getBoundingClientRect();
+        const scroll = y < bounds.top + 24 ? -7 : y > bounds.bottom - 24 ? 7 : 0;
+        const previous = list.scrollTop;
+        list.scrollTop += scroll;
+        if (previous !== list.scrollTop) frame = requestAnimationFrame(track);
+    }
+    function move(e) {
+        if (e.pointerId !== pointer) return;
+        x = e.clientX; y = e.clientY;
+        cancelAnimationFrame(frame);
+        track();
+    }
+    function finish(e) {
+        if (e.pointerId !== pointer) return;
+        cancelAnimationFrame(frame);
+        if (e.type === 'pointerup') {
+            x = e.clientX; y = e.clientY;
+            updateTarget();
+        }
+        target?.removeAttribute('data-drop');
+        row.classList.remove('mp-dragging');
+        handle.removeEventListener('pointermove', move);
+        handle.removeEventListener('pointerup', finish);
+        handle.removeEventListener('lostpointercapture', finish);
+        if (e.type === 'pointerup') mpMoveInstruction(row, target, after);
+    }
+    handle.setPointerCapture(pointer);
+    row.classList.add('mp-dragging');
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('lostpointercapture', finish);
+}
+
 function renderInstructionList() {
     const list = document.getElementById('mpInstructionList');
     const query = document.getElementById('mpInstructionSearch').value.trim().toLowerCase();
@@ -870,7 +943,23 @@ function renderInstructionList() {
         button.textContent = instruction.title || 'Untitled instruction';
         button.setAttribute('aria-pressed', String(id === mpEditingInstruction));
         button.addEventListener('click', () => { mpCaptureInstruction(); mpEditingInstruction = id; renderInstructionList(); mpRenderInstruction(); });
-        list.append(button);
+        const row = document.createElement('div');
+        row.className = 'mp-instruction-row';
+        row.dataset.id = id;
+        const handle = document.createElement('button');
+        handle.type = 'button';
+        handle.className = 'mp-instruction-handle';
+        handle.title = `Move ${button.textContent} (drag or use the up and down arrow keys)`;
+        handle.setAttribute('aria-label', handle.title);
+        handle.addEventListener('pointerdown', mpStartInstructionDrag);
+        handle.addEventListener('keydown', event => {
+            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+            event.preventDefault();
+            const down = event.key === 'ArrowDown';
+            mpMoveInstruction(row, down ? row.nextElementSibling : row.previousElementSibling, down);
+        });
+        row.append(handle, button);
+        list.append(row);
     }
     if (!list.children.length) list.textContent = 'No matching instructions.';
 }
@@ -1101,6 +1190,8 @@ async function saveSettings() {
         document.querySelector('#settingsModal .mp-settings-tabs').inert = true;
         mpSettingsStatus('Saving…');
         const payload = { ...mpSettingsDraft };
+        if (JSON.stringify(payload.instructionOrder) === JSON.stringify(MP.settings.instructionOrder)) delete payload.instructionOrder;
+        else payload.instructionOrder = mpInstructionEntries().map(([id]) => id);
         for (const key of Object.keys(mpPromptPreferencesAtOpen)) {
             const edited = MP_BACKENDS.filter(provider =>
                 JSON.stringify(mpSettingsDraft[key][provider]) !== JSON.stringify(mpPromptPreferencesAtOpen[key][provider]));
