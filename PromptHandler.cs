@@ -287,13 +287,23 @@ public partial class PromptHandler
         return ApplyPostFilter(response, userInput, inlinePostFilter);
     }
 
+    // Older SwarmUI builds expose the event but only support refusing a generation via an error.
+    private static readonly Action<T2IEngine.PreGenerationEventParams> SkipGeneration =
+        typeof(T2IEngine.PreGenerationEventParams).GetMethod("SkipGeneration", Type.EmptyTypes)
+            ?.CreateDelegate<Action<T2IEngine.PreGenerationEventParams>>();
+
     internal static void SkipMatchedGeneration(T2IEngine.PreGenerationEventParams generation)
     {
         if (generation.UserInput.ExtraMeta.TryGetValue("mp_decisions", out object value) && value is JArray records
             && records.OfType<JObject>().FirstOrDefault(record => (bool?)record["generation_skipped"] == true) is JObject match)
         {
-            Logs.Info($"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.");
-            generation.SkipGeneration();
+            string reason = $"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
+            if (SkipGeneration is null)
+            {
+                throw new SwarmReadableErrorException($"{reason} Enable Continue After Errors to continue the batch on this SwarmUI build.");
+            }
+            Logs.Info(reason);
+            SkipGeneration(generation);
         }
     }
 

@@ -180,10 +180,11 @@ internal static class DecisionChecks
 
     private static async Task CheckBatchSkip()
     {
+        bool nativeSkip = typeof(T2IEngine.PreGenerationEventParams).GetMethod("SkipGeneration", Type.EmptyTypes) != null;
         var session = new Session();
         // An unrelated slot already owns a backend wait on this shared claim.
         using Session.GenClaim claim = session.Claim(gens: 8, backendWaits: 1);
-        int ordinaryErrors = 0;
+        int ordinaryErrors = 0, skipErrors = 0;
         void FailAcceptedSlot(T2IEngine.PreGenerationEventParams args)
         {
             if (args.UserInput.Get(T2IParamTypes.Seed) != 1)
@@ -204,26 +205,31 @@ internal static class DecisionChecks
                 }
                 await T2IEngine.CreateImageTask(input, $"{i}", claim, _ => { }, error =>
                 {
+                    if (!nativeSkip && i == 1 && error.Contains("matched Skip If 'yes'") && error.Contains("Continue After Errors"))
+                    {
+                        skipErrors++;
+                        return;
+                    }
                     if (error != "ordinary generation error")
                     {
                         throw new Exception($"Unexpected generation error: {error}");
                     }
                     ordinaryErrors++;
                 }, false, (_, _) => throw new Exception("The batch fixture must not render media."));
-                if (claim.ShouldCancel || claim.WaitingGenerations != 7 || claim.WaitingBackends != 1 || claim.LiveGens != 0)
+                if (nativeSkip && (claim.ShouldCancel || claim.WaitingGenerations != 7 || claim.WaitingBackends != 1 || claim.LiveGens != 0))
                 {
                     throw new Exception($"Slot {i} changed a sibling's counters or cancelled the batch.");
                 }
             }
-            if (ordinaryErrors != 7)
+            if (ordinaryErrors != 7 || skipErrors != (nativeSkip ? 0 : 1))
             {
-                throw new Exception($"Expected seven ordinary errors and one silent skip, got {ordinaryErrors} errors.");
+                throw new Exception($"Unexpected batch result: {ordinaryErrors} ordinary errors and {skipErrors} skip errors.");
             }
         }
         finally
         {
             T2IEngine.PreGenerateEvent -= FailAcceptedSlot;
         }
-        Console.WriteLine("Verified one silent skip, seven ordinary errors and balanced backend waits.");
+        Console.WriteLine(nativeSkip ? "Verified native per-image skip and balanced backend waits." : "Verified readable Skip If error on an older engine.");
     }
 }
