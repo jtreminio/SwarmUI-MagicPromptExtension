@@ -11,6 +11,7 @@ internal sealed class PromptTagOptions
     internal string Model;
     internal string Group;
     internal bool Print = true;
+    internal bool? Decision;
     internal string InlineFilter;
     internal Dictionary<string, string> Variables = new();
 
@@ -121,8 +122,12 @@ internal sealed class PromptTagOptions
                     if (hasPrint || !bool.TryParse(value, out options.Print)) throw Invalid("Specify print once, as true or false.");
                     hasPrint = true;
                     break;
+                case "decision":
+                    if (options.Decision.HasValue || !bool.TryParse(value, out bool decision)) throw Invalid("Specify decision once, as true or false.");
+                    options.Decision = decision;
+                    break;
                 default:
-                    throw Invalid($"Unknown pipe option '{name}'. Use model, print, or group.");
+                    throw Invalid($"Unknown pipe option '{name}'. Use model, print, group, or decision.");
             }
         }
         return options;

@@ -31,7 +31,7 @@ public class PromptHandler
     private readonly T2IRegisteredParam<string> _paramDecisionQuestion;
     private readonly T2IRegisteredParam<string> _paramDecisionModelId;
     private sealed record PromptRequest(JObject SettingsResponse, int TimeoutMs, string BackendIdentity,
-        bool CheckDecisions, DecisionEvaluator.Selection Decisions);
+        bool DefaultDecisionChecks, DecisionEvaluator.Selection Decisions);
 
     public const string OnErrorSkip = "skip";
     public const string OnErrorFallback = "fallback";
@@ -194,12 +194,16 @@ public class PromptHandler
         }
 
         var modelsUsed = new List<string>();
+        var pending = Enumerable.Range(0, matches.Count).Where(i => needed[i] && !saved.ContainsKey(i)).ToArray();
         PromptRequest request = null;
-        for (int i = 0; i < matches.Count; i++)
+        if (pending.Length > 0 && !disableLlmRequest)
         {
-            if (!needed[i] || saved.ContainsKey(i)) continue;
-            string content = PromptTagSyntax.RestoreLiteralBrackets(ResolveMpresponseReferences(bodies[i], responses, i), userInput);
             if (missingModel) throw new SwarmReadableErrorException("MagicPrompt: select an MP Model ID to run the remaining tags.");
+            request = PrepareRequest(userInput, pending.Select(i => options[i]));
+        }
+        foreach (int i in pending)
+        {
+            string content = PromptTagSyntax.RestoreLiteralBrackets(ResolveMpresponseReferences(bodies[i], responses, i), userInput);
             if (disableLlmRequest)
             {
                 responses[i] = ApplyPostFilter(content, userInput, options[i].InlineFilter);
@@ -209,8 +213,8 @@ public class PromptHandler
                 string effectiveModel = ResolveModel(options[i].Model, userInput) ?? modelId;
                 modelsUsed.Add(effectiveModel);
                 var variables = PromptTagSyntax.GetTagVariables(matches[i].Groups[2].Value, userInput);
-                string response = GetLlmResponse(content, userInput, options[i].Instruction, effectiveModel, useCache, i,
-                    matches[i].Value, options[i].InlineFilter, variables, request ??= PrepareRequest(userInput), out bool received);
+                string response = GetLlmResponse(content, userInput, options[i], effectiveModel, useCache, i,
+                    matches[i].Value, variables, request, out bool received);
                 if (response is null) return; // Skip If matched.
                 responses[i] = response;
                 if (received) saved[i] = response;
@@ -278,21 +282,26 @@ public class PromptHandler
         return responses;
     }
 
-    private PromptRequest PrepareRequest(T2IParamInput userInput)
+    private PromptRequest PrepareRequest(T2IParamInput userInput, IEnumerable<PromptTagOptions> pending)
     {
         JObject response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
         JObject settings = response["settings"] as JObject;
         int timeoutMs = LLMAPICalls.GetChatBackendTimeoutMs(settings, out string backendIdentity, out string endpoint);
         bool checkDecisions = _paramDecisionChecks != null && userInput.Get(_paramDecisionChecks, defVal: false);
-        string selectedId = checkDecisions && _paramDecisionQuestion != null ? userInput.Get(_paramDecisionQuestion, defVal: "") : "";
-        string selectedModel = checkDecisions && _paramDecisionModelId != null ? userInput.Get(_paramDecisionModelId, defVal: "") : "";
-        DecisionEvaluator.Selection selection = checkDecisions
-            ? DecisionEvaluator.ResolveSelection(settings?["decisions"], selectedId, endpoint, selectedModel) : null;
-        return new PromptRequest(response, timeoutMs, backendIdentity, checkDecisions, selection);
+        DecisionEvaluator.Selection decisions = null;
+        if (pending.Any(options => options.Decision ?? checkDecisions))
+        {
+            string selectedId = _paramDecisionQuestion != null ? userInput.Get(_paramDecisionQuestion, defVal: "") : "";
+            string selectedModel = _paramDecisionModelId != null ? userInput.Get(_paramDecisionModelId, defVal: "") : "";
+            decisions = DecisionEvaluator.ResolveSelection(settings?["decisions"], selectedId, endpoint, selectedModel);
+        }
+        return new PromptRequest(response, timeoutMs, backendIdentity, checkDecisions, decisions);
     }
 
-    private string GetLlmResponse(string content, T2IParamInput userInput, string instructionId, string modelId, bool useCache, int tagIndex, string fullTag, string inlinePostFilter, IReadOnlyDictionary<string, string> variables, PromptRequest request, out bool received)
+    private string GetLlmResponse(string content, T2IParamInput userInput, PromptTagOptions options, string modelId, bool useCache, int tagIndex, string fullTag, IReadOnlyDictionary<string, string> variables, PromptRequest request, out bool received)
     {
+        bool checkDecisions = options.Decision ?? request.DefaultDecisionChecks;
+        var decisions = checkDecisions ? request.Decisions : null;
         received = false;
         string response = null;
         string error = null;
@@ -301,25 +310,25 @@ public class PromptHandler
         {
             var thinking = userInput.Get(_paramThinking, defVal: "none");
             var seed = userInput.Get(T2IParamTypes.Seed, -1);
-            var instructions = InstructionResolver.Resolve(request.SettingsResponse["settings"]?["instructions"], userInput, instructionId, _paramInstructions, variables);
-            bool includeDecisionSource = request.Decisions?.Questions.Length > 0;
+            var instructions = InstructionResolver.Resolve(request.SettingsResponse["settings"]?["instructions"], userInput, options.Instruction, _paramInstructions, variables);
+            bool includeDecisionSource = decisions?.Questions.Length > 0;
             // Skip rules need an independent outcome per seed, even with broad cache reuse enabled.
-            bool shareAcrossSeeds = useCache && request.Decisions?.HasSkipRules != true;
-            string decisionIdentity = request.CheckDecisions ? request.Decisions?.CacheIdentity ?? "no-remote-decisions" : null;
-            int waitTimeoutMs = (int)Math.Min(int.MaxValue, request.TimeoutMs + 90_000L * (request.Decisions?.Questions.Length ?? 0));
+            bool shareAcrossSeeds = useCache && decisions?.HasSkipRules != true;
+            string decisionIdentity = checkDecisions ? decisions?.CacheIdentity ?? "no-remote-decisions" : null;
+            int waitTimeoutMs = (int)Math.Min(int.MaxValue, request.TimeoutMs + 90_000L * (decisions?.Questions.Length ?? 0));
             PromptCache.Response cached = _cache.GetOrCreateResponse(content, instructions, modelId, thinking,
                 request.BackendIdentity, seed, shareAcrossSeeds, () =>
                 {
                     string text = MakeLlmRequest(content, userInput, instructions, modelId, thinking, includeDecisionSource,
                         request.SettingsResponse, out JObject fetched);
-                    return request.CheckDecisions
-                        ? DecisionEvaluator.CheckResponse(text, fetched, request.Decisions,
+                    return checkDecisions
+                        ? DecisionEvaluator.CheckResponse(text, fetched, decisions,
                             (check, token) => OpenRouterDecisions.RequestAsync(check, token, request.SettingsResponse["settings"] as JObject, userInput.SourceSession),
                             userInput.InterruptToken)
                         : new PromptCache.Response(text);
                 }, waitTimeoutMs, userInput.InterruptToken, out error, decisionIdentity);
             response = cached?.Text;
-            if (request.CheckDecisions && !string.IsNullOrEmpty(response))
+            if (checkDecisions && !string.IsNullOrEmpty(response))
                 decisionMatch = DecisionEvaluator.Replay(cached, userInput, tagIndex);
         }
         catch (OperationCanceledException) when (userInput.InterruptToken.IsCancellationRequested)
@@ -341,7 +350,7 @@ public class PromptHandler
         }
 
         received = true;
-        return ApplyPostFilter(response, userInput, inlinePostFilter);
+        return ApplyPostFilter(response, userInput, options.InlineFilter);
     }
 
     // Older SwarmUI builds expose the event but only support refusing a generation via an error.

@@ -196,6 +196,7 @@ internal static class PromptTagChecks
 
         foreach (string malformed in new[] { "<mpprompt[; tone=\"unclosed]:text>", "<mpprompt[; mplength=100:text>", "<mpprompt[; mplength]:text>",
             "<mpprompt|:text>", "<mpprompt|print=maybe:text>", "<mpprompt|model=:text>", "<mpprompt|unknown=x:text>",
+            "<mpprompt|decision=maybe:text>", "<mpprompt|decision=true;decision=false:text>",
             "<mpprompt|print=true;print=false:text>", "<mpprompt|model=a;model=b:text>", "<mpprompt|model=a;:text>", "<mpprompt|model=a|print=false:text>" })
         {
             var invalidInput = new T2IParamInput(null);

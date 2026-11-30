@@ -83,15 +83,18 @@ test('quoted values handle delimiters and escapes without suggesting names insid
 test('pipe suggests remaining options for explicit and UI-selected instructions', () => {
     const { complete } = setup();
     for (const tag of ['<mpprompt', '<mpprompt[Describe]', '<mpprompt[;tone=<repeat[2]:blue>]', '<mpprompt[Describe;tone="a]|b"]']) {
-        assert.deepEqual(complete(tag + '|').map(row => row.clean), ['model=', 'print=', 'group=']);
+        assert.deepEqual(complete(tag + '|').map(row => row.clean), ['model=', 'print=', 'group=', 'decision=']);
         assert.deepEqual(complete(tag + '|print=false;mo').map(row => row.clean), ['model=']);
     }
+    assert.deepEqual(complete('<mpprompt[]|decision=').map(row => row.clean), ['true', 'false']);
+    assert.equal(complete('<mpprompt|decision=f', 'lse:body>')[0].name + 'lse:body>', '<mpprompt|decision=false:body>');
+    assert.deepEqual(complete('<mpprompt|decision=false;de'), []);
     assert.deepEqual(complete('<mpprompt|group=anything'), []);
-    assert.deepEqual(complete('<mpprompt|group="mix;a:b";').map(row => row.clean), ['model=', 'print=']);
+    assert.deepEqual(complete('<mpprompt|group="mix;a:b";').map(row => row.clean), ['model=', 'print=', 'decision=']);
     assert.equal(complete('<mpprompt|pr', '=false:body>')[0].name, '<mpprompt|print');
     assert.deepEqual(complete('<mpprompt|model=model-first;print=').map(row => row.clean), ['true', 'false']);
     assert.equal(complete('<mpprompt|print=f', ':body>')[0].name, '<mpprompt|print=false');
-    assert.deepEqual(complete('<mpprompt|model="id:free";print=false;').map(row => row.clean), ['group=']);
+    assert.deepEqual(complete('<mpprompt|model="id:free";print=false;').map(row => row.clean), ['group=', 'decision=']);
     assert.deepEqual(complete('<mpprompt|print=false:body;'), ['standard completion']);
     assert.deepEqual(complete('<mpprompt|":;>=foo";pr').map(row => row.clean), ['print=']);
 });
@@ -101,7 +104,7 @@ test('quoted tag openers and literal backslashes in filters preserve the active 
     for (const literal of ['<mpprompt', '<mpprompt|print=', '<mpprompt[Other;']) {
         const head = `<mpprompt[Describe;tone="${literal}"`;
         assert.deepEqual(complete(head + ';').map(row => row.clean), ['mplength=']);
-        assert.deepEqual(complete(head + ']|').map(row => row.clean), ['model=', 'print=', 'group=']);
+        assert.deepEqual(complete(head + ']|').map(row => row.clean), ['model=', 'print=', 'group=', 'decision=']);
         assert.deepEqual(complete(head + ']:body>'), ['standard completion']);
     }
     assert.deepEqual(complete(String.raw`<mpprompt|"\", "x=y";pr`).map(row => row.clean), ['print=']);
@@ -121,6 +124,16 @@ test('pipe completions preserve the part of the token after the caret', () => {
         assert.equal(rows[0].name + after, expected);
     }
     assert.deepEqual(complete('<mpprompt|print=f', 'trailing:body>'), []);
+});
+
+test('pipe keys are unique across the active header while editing mid-token', () => {
+    const { complete } = setup();
+    const keys = (before, after) => complete(before, after).map(row => row.clean);
+    assert.deepEqual(keys('<mpprompt|de', ';decision=false:body>'), []);
+    assert.deepEqual(keys('<mpprompt[]|gr', ';model="a:b";GROUP=x'), []);
+    assert.deepEqual(keys('<mpprompt|de', 'cision=false;print=true:body>'), ['decision=']);
+    assert.deepEqual(keys('<mpprompt|de', ';group="x;decision=false":body>'), ['decision=']);
+    assert.deepEqual(keys('<mpprompt|de', ':body;decision=true> <mpprompt|decision=false:other>'), ['decision=']);
 });
 
 test('model completion keeps picker order, quotes reserved delimiters, and preserves following options', () => {

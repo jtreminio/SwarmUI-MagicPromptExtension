@@ -411,29 +411,45 @@ function mpCompletionRow(prompt, partial, value, suffix, clean, desc) {
 }
 
 function mpCompletePipeOptions(prompt, pipe, afterCursor, openings) {
+    const header = pipe + afterCursor;
+    const caret = pipe.length;
     const assigned = new Set();
     let start = 0;
     let quoted = false;
     let escapeQuotes = false;
-    for (let i = 0; i < pipe.length; i++) {
-        const char = pipe[i];
-        if (quoted && escapeQuotes && char === '\\') i++;
-        else if (char === '"') {
-            if (!quoted) escapeQuotes = /^\s*(?:model|group)\s*=/i.test(pipe.slice(start, i));
-            quoted = !quoted;
-        } else if (!quoted && /[:<>|]/.test(char)) {
-            openings.lastIndex = prompt.length - pipe.length + i;
-            return null;
-        } else if (!quoted && char === ';') {
-            assigned.add(pipe.slice(start, i).split('=')[0].trim().toLowerCase());
+    let escaped = false;
+    let fragment, quotedAtCaret;
+    for (let i = 0; i <= header.length; i++) {
+        if (i === caret) {
+            fragment = header.slice(start, i).trimStart();
+            quotedAtCaret = quoted;
+        }
+        const char = header[i];
+        if (i === header.length || !quoted && /[;:<>|]/.test(char)) {
+            if (i < caret && char !== ';') {
+                openings.lastIndex = prompt.length - caret + i;
+                return null;
+            }
+            if (i < caret || start > caret) {
+                const key = /^\s*([\w-]+)\s*=/.exec(header.slice(start, i));
+                if (key) assigned.add(key[1].toLowerCase());
+            }
+            if (char !== ';') break;
             start = i + 1;
+        } else if (escaped) {
+            escaped = false;
+        } else if (quoted && escapeQuotes && char === '\\') {
+            escaped = true;
+        } else if (char === '"') {
+            if (!quoted) escapeQuotes = /^\s*(?:model|group)\s*=/i.test(header.slice(start, i));
+            quoted = !quoted;
         }
     }
-    const fragment = pipe.slice(start).trimStart();
-    const assignment = /^(model|print|group)\s*=\s*(.*)$/is.exec(fragment);
+    const assignment = /^(model|print|group|decision)\s*=\s*(.*)$/is.exec(fragment);
     if (!assignment) {
-        if (quoted) return [];
-        const keys = [['model', 'Choose the model for this tag'], ['print', 'Insert the response into the prompt'], ['group', 'Name a group for Only Groups']];
+        if (quotedAtCaret) return [];
+        const keys = [['model', 'Choose the model for this tag'], ['print', 'Insert the response into the prompt'], ['group', 'Name a group for Only Groups'],
+            ['decision', 'Override MP Decision Checks for this tag']];
         const suffix = /^[\w.-]*/.exec(afterCursor)[0];
         const equals = /^\s*=/.test(afterCursor.slice(suffix.length)) ? '' : '=';
         return keys.filter(([key]) => !assigned.has(key) && key.startsWith(fragment.toLowerCase()))
@@ -444,10 +460,13 @@ function mpCompletePipeOptions(prompt, pipe, afterCursor, openings) {
     const partial = assignment[2];
     const query = partial.replace(/^"/, '').toLowerCase();
     // Swarm keeps the text after the caret. Offer only values that can reuse that suffix.
-    const suffix = quoted ? /^(?:\\.|[^"\\])*"?/.exec(afterCursor)[0] : /^[^;:<>|"]*/.exec(afterCursor)[0].trimEnd();
-    if (key === 'print') {
-        return ['true', 'false'].filter(value => value.startsWith(query))
-            .map(value => mpCompletionRow(prompt, partial, value, suffix, value, value === 'true' ? 'Insert the response' : 'Keep the response for <mpresponse:N>')).filter(Boolean);
+    const suffix = quotedAtCaret ? /^(?:\\.|[^"\\])*"?/.exec(afterCursor)[0] : /^[^;:<>|"]*/.exec(afterCursor)[0].trimEnd();
+    if (key === 'print' || key === 'decision') {
+        const choices = key === 'print'
+            ? [['true', 'Insert the response'], ['false', 'Keep the response for <mpresponse:N>']]
+            : [['true', 'Run decision checks'], ['false', 'Skip decision checks']];
+        return choices.filter(([value]) => value.startsWith(query))
+            .map(([value, desc]) => mpCompletionRow(prompt, partial, value, suffix, value, desc)).filter(Boolean);
     }
     const models = Array.from(document.getElementById('input_mpmodelid')?.options || [])
         .filter(option => option.value && option.value !== 'loading' && !option.disabled)

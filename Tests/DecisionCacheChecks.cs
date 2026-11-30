@@ -135,6 +135,29 @@ internal static class DecisionCacheChecks
             }
             Check(accepted == 6 && skipped == 4, "Repeating seeds 42–51 must replay six accepted prompts and four skips.");
         }
+        cache.GetOrCreate("same input", "instructions", Model, "none", Backend, 51, true,
+            () => "unchecked", 1000, CancellationToken.None, out _);
+        foreach (var (enabled, seed) in new[] { (false, 51L), (true, 51L), (false, 42L) })
+        {
+            T2IParamInput input = new(null);
+            input.Set(T2IParamTypes.Prompt, "<mpprompt|decision=false:same input> <mpprompt[]|decision=true:same input> <mpprompt:same input>");
+            input.Set(T2IParamTypes.Seed, seed);
+            input.Set(Param<bool>("mpusecache"), true);
+            input.Set(Param<bool>("mpdecisionchecks"), enabled);
+            input.Set(Param<string>("mpmodelid"), Model);
+            input.Set(Param<string>("mpinstructions"), "prompt");
+            PromptHandler.NormalizeInlinePostFilters(input);
+            input.PreparsePromptLikes();
+            handler.ProcessPrompt(input);
+            var records = (JArray)input.ExtraMeta["mp_decisions"];
+            Check(records.Select(row => (int)row["tag_index"]).SequenceEqual(enabled ? new[] { 1, 2 } : new[] { 1 }),
+                "Only effectively checked tags should replay decision records.");
+            if (seed == 42)
+                Check((bool?)records[0]["generation_skipped"] == true, "A forced decision must honor Skip If with the checkbox off.");
+            else
+                Check(input.Get(T2IParamTypes.Prompt) == (enabled ? "unchecked prompt-51 prompt-51" : "unchecked prompt-51 unchecked"),
+                    "Each tag must use its effective decision mode when looking up identical prompt text.");
+        }
         JObject after = await MagicPromptAPI.GetMagicPromptStats();
         Check(JToken.DeepEquals(before, after), "Replays must not record new latency, costs, completions or Skip If samples.");
     }

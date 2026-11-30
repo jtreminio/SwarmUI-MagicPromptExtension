@@ -123,13 +123,21 @@ internal static class OpenRouterDecisionChecks
             Program.DataDir = temporary.FullName;
             Program.Sessions = new SessionHandler();
             Program.Sessions.GenericSharedUser.SaveGenericData("magicprompt", "config", new JObject { ["decisions"] = config }.ToString());
-            var input = new T2IParamInput(null);
-            input.Set(T2IParamTypes.Prompt, "<mpprompt:hello>");
-            input.Set(T2IParamTypes.Seed, 1L);
-            T2IParamTypes.ApplyParameter("mpmodelid", "example/prompt-model", input);
-            T2IParamTypes.ApplyParameter("mpdecisionchecks", "true", input);
-            T2IParamTypes.ApplyParameter("mpdecisionmodelid", "TYPESAFE/BLOCKED", input);
-            RejectModel(input.ApplyLateSpecialLogic, "blocked", "MP Decision Model ID");
+            foreach (var (prompt, enabled) in new[] {
+                ("<mpprompt:hello>", true),
+                ("<mpprompt|decision=false:first><mpprompt|decision=true:second>", false)
+            })
+            {
+                var input = new T2IParamInput(null);
+                input.Set(T2IParamTypes.Prompt, prompt);
+                input.Set(T2IParamTypes.Seed, 1L);
+                T2IParamTypes.ApplyParameter("mpmodelid", "example/prompt-model", input);
+                T2IParamTypes.ApplyParameter("mpdecisionchecks", enabled.ToString(), input);
+                T2IParamTypes.ApplyParameter("mpdecisionmodelid", "TYPESAFE/BLOCKED", input);
+                PromptHandler.NormalizeInlinePostFilters(input);
+                RejectModel(input.ApplyLateSpecialLogic, "blocked", "MP Decision Model ID");
+                Check(!input.ParamsQueried.Contains("mpthinking"), "Invalid decision settings must fail before preparing the first tag's LLM call.");
+            }
             CheckDecisionCatalogCache(config);
         }
         finally
