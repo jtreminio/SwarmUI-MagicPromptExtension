@@ -8,7 +8,7 @@ using SwarmUI.Utils;
 
 namespace Hartsy.Extensions.MagicPromptExtension;
 
-public class PromptHandler
+public partial class PromptHandler
 {
     // Matches <mpprompt:...>, <mpprompt[InstructionName]:...>, and either form with inline post-filters.
     // Group 1 = optional comma-separated pre-data, Group 2 = optional inline filters,

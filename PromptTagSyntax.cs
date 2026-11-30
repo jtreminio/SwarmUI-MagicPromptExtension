@@ -10,7 +10,7 @@ internal static class PromptTagSyntax
 {
     internal static readonly Regex MppromptHeaderRegex = new(@"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     // Pre-data may itself contain tags, for example <repeat[<var:count>]:text>.
-    private static readonly Regex TagHeaderRegex = new(@"\G<([a-zA-Z][a-zA-Z0-9_-]*)(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))", RegexOptions.Compiled);
+    internal static readonly Regex TagHeaderRegex = new(@"\G<([a-zA-Z][a-zA-Z0-9_-]*)(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))", RegexOptions.Compiled);
     private static readonly Regex GreaterThanEmoteRegex = new(@"\G>[:;=8xX][-^']?[()\[\]DPp/\\|oO]", RegexOptions.Compiled);
     private const string LiteralEscapeKey = "mp_literal_escape";
     private const string ParsedPromptsKey = "mp_parsed_prompts";
@@ -70,7 +70,7 @@ internal static class PromptTagSyntax
         return protectedPrompt;
     }
 
-    private static int FindMppromptEnd(string prompt, int start, out int closingLength)
+    internal static int FindMppromptEnd(string prompt, int start, out int closingLength)
     {
         int end = -1;
         closingLength = 1;
@@ -115,7 +115,7 @@ internal static class PromptTagSyntax
         return emote.Success && emote.Index == index;
     }
 
-    private static bool IsRegisteredPrefix(string prefix)
+    internal static bool IsRegisteredPrefix(string prefix)
     {
         prefix = prefix.ToLowerInvariant();
         return T2IPromptHandling.PromptTagBasicProcessors.ContainsKey(prefix)
@@ -257,14 +257,14 @@ internal static class PromptTagSyntax
         return encoded;
     }
 
-    internal static string DecodeParsedPrompt(string text, T2IParamInput input)
+    internal static string DecodeParsedPrompt(string text, T2IParamInput input, bool restoreLiteralBrackets = true)
     {
         if (input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
             && value is ImmutableDictionary<string, string> encodedPrompts && encodedPrompts.TryGetValue(text, out string decoded))
         {
             text = decoded;
         }
-        return RestoreLiteralBrackets(text, input);
+        return restoreLiteralBrackets ? RestoreLiteralBrackets(text, input) : text;
     }
 
     /// <summary>Restores tokens in prompt fields that the late LLM handler does not process.</summary>

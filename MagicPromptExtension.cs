@@ -177,7 +177,8 @@ public class MagicPromptExtension : Extension
         T2IPromptHandling.PromptTagPostProcessors["mpprompt"] = ProcessMppromptTag;
         T2IPromptHandling.PromptTagPostProcessors["mpresponse"] = ProcessMpresponseTag;
         T2IParamInput.SpecialParameterHandlers.Add(PromptHandler.NormalizeInlinePostFilters);
-        RegisterLateParameterHandler();
+        PromptHandler.RegisterTakeSetter();
+        T2IParamInput.LateSpecialParameterHandlers.Add(input => CreatePromptHandler().ProcessPrompt(input));
         T2IEngine.PreGenerateEvent += PromptHandler.SkipMatchedGeneration;
     }
 
@@ -226,13 +227,7 @@ public class MagicPromptExtension : Extension
         return $"<mpresponse{filterPart}:{data}>";
     }
 
-    private static void RegisterLateParameterHandler()
-    {
-        T2IParamInput.LateSpecialParameterHandlers.Add(userInput =>
-        {
-            var handler = new PromptHandler(_promptCache, _paramUseCache, _paramModelId, _paramInstructions, _paramPostFilter,
-                _paramThinking, _paramOnError, _paramDisableLlmRequest, _paramDecisionChecks, _paramDecisionQuestion, _paramDecisionModelId);
-            handler.ProcessPrompt(userInput);
-        });
-    }
+    internal static PromptHandler CreatePromptHandler() =>
+        new(_promptCache, _paramUseCache, _paramModelId, _paramInstructions, _paramPostFilter, _paramThinking,
+            _paramOnError, _paramDisableLlmRequest, _paramDecisionChecks, _paramDecisionQuestion, _paramDecisionModelId);
 }

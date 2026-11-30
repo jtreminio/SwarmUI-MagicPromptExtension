@@ -331,7 +331,13 @@ public class LLMAPICalls : MagicPromptAPI
         CancellationToken interruptToken = session?.SessInterrupt.Token ?? CancellationToken.None;
         try
         {
-            return await MagicPromptPhoneHomeInternal(requestData, session, interruptToken);
+            JObject result = await MagicPromptPhoneHomeInternal(requestData, session, interruptToken);
+            if (requestData?["validateForInference"] is JValue { Type: JTokenType.Boolean, Value: true }
+                && (bool?)result["success"] == true && TakePromptDocument.FindExecutableTag((string)result["response"]) is { } tag)
+            {
+                return CreateErrorResponse($"MagicPrompt returned the Swarm tag '<{tag}>'. Update its instructions to return prompt text without Swarm tags.");
+            }
+            return result;
         }
         catch (OperationCanceledException) when (interruptToken.IsCancellationRequested)
         {

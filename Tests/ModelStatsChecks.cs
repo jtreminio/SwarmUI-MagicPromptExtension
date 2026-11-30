@@ -49,6 +49,7 @@ internal static class ModelStatsChecks
             CheckPermissions();
             await CheckClearCacheRoute();
             await CheckPromptModelPreferences();
+            await CheckTakePromptProvider(provider, baseUrl);
             Console.WriteLine("MagicPrompt model stats storage, transport, tags, decision outcomes, resets, and API checks passed.");
         }
         finally
@@ -58,6 +59,78 @@ internal static class ModelStatsChecks
             Program.DataDir = dataDir;
             temporary.Delete(recursive: true);
         }
+    }
+
+    private static async Task CheckTakePromptProvider(HttpListener provider, string baseUrl)
+    {
+        JObject settings = (JObject)Settings(baseUrl)["settings"];
+        settings["instructions"] = JObject.Parse("""
+            {"prompt":"Default","custom":{"voice-guide":{"title":"Voice Guide","content":"Use <var:tone> delivery."}}}
+            """);
+        Program.Sessions.GenericSharedUser.SaveGenericData("magicprompt", "config", settings.ToString());
+        const string prompt = """
+            <setvar[tone,false]:quiet><mpprompt[Voice Guide, take/audio, false]:Give a voice>
+            <mpprompt[Voice Guide, take/video]:Draw a shot>
+            <videoaudio><mpresponse:0>
+            """;
+        JObject request = new()
+        {
+            ["phase"] = "audio", ["rawPrompt"] = prompt,
+            ["parameters"] = new JObject { ["mpmodelid"] = "take/default", ["seed"] = 42 }
+        };
+        Task<JObject> audio = Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, request));
+        HttpListenerContext audioCall = await Receive(provider);
+        using (StreamReader reader = new(audioCall.Request.InputStream, audioCall.Request.ContentEncoding))
+        {
+            JObject body = JObject.Parse(await reader.ReadToEndAsync());
+            Check((string)body["model"] == "take/audio"
+                && (string)body["messages"]?[0]?["content"] == "Use quiet delivery."
+                && (string)body["messages"]?[1]?["content"] == "Give a voice",
+                "Take audio must send authored model, instruction, shared variable, and text to the provider.");
+        }
+        JObject audioResult = await ReplyTo(audioCall, audio,
+            """{"choices":[{"message":{"content":"Read softly"}}]}""");
+        Check((string)audioResult["prompt"] == "Read softly", "Take audio did not return the authored provider result.");
+
+        JObject signedPending = (JObject)audioResult["pending"];
+        Check(signedPending["signature"]?.Type == JTokenType.String, "The take state was not signed.");
+        Check(File.Exists(Path.Combine(Program.DataDir, "MagicPrompt", "take-state.key")), "The take key was not persisted for reopening.");
+        Check(!TakePromptState.Verify(signedPending, "another user"), "Another account could replay the take's state.");
+        request["phase"] = "video";
+        JObject changedPending = (JObject)signedPending.DeepClone();
+        ((JObject)changedPending["responses"])["1"] = "pretend visual resolution was completed";
+        request["pending"] = changedPending;
+        JObject changed = await MagicPromptAPI.MagicPromptResolveTake(null, request);
+        Check((bool?)changed["success"] == false && ((string)changed["error"]).Contains("could not be verified"),
+            "Tampering with a signed take could suppress its video provider call.");
+
+        request["pending"] = JObject.Parse(new JObject(signedPending.Properties().Reverse()
+            .Select(property => new JProperty(property.Name, property.Value))).ToString());
+        Task<JObject> video = Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, request));
+        HttpListenerContext videoCall = await Receive(provider);
+        Check(await RequestedModel(videoCall) == "take/video", "Take video must replay the audio dependency and call only the visual tag.");
+        JObject videoResult = await ReplyTo(videoCall, video,
+            """{"choices":[{"message":{"content":"Frame <Video 1> before <d:3>."}}]}""");
+        Check((string)videoResult["prompt"] == "Frame <Video 1> before <d:3>.", "MiniMax tags must survive take resolution.");
+
+        JObject unresolved = (JObject)request.DeepClone();
+        unresolved["phase"] = "audio";
+        unresolved["rawPrompt"] = """
+            <repeat[2]:<mpprompt:Hidden visual>>
+            <videoaudio><mpprompt:Before any provider request> <mpresponse:0>
+            """;
+        JObject unresolvedResult = await Task.Run(() => MagicPromptAPI.MagicPromptResolveTake(null, unresolved)).WaitAsync(Deadline);
+        Check((bool?)unresolvedResult["success"] == false && ((string)unresolvedResult["error"]).Contains("nested in another"),
+            "An ambiguous dependency must fail before the provider receives even a preceding valid audio call.");
+
+        JObject source = Request("take/shot");
+        const string executableReply = """{"choices":[{"message":{"content":"Shot <preset:Injected>"}}]}""";
+        JObject legacyResult = await ReplyTo(provider, LLMAPICalls.MagicPromptPhoneHome(source), executableReply);
+        Check((bool?)legacyResult["success"] == true, "Legacy requests must retain provider output.");
+        source["validateForInference"] = true;
+        JObject guardedResult = await ReplyTo(provider, LLMAPICalls.MagicPromptPhoneHome(source), executableReply);
+        Check((bool?)guardedResult["success"] == false && ((string)guardedResult["error"]).Contains("preset"),
+            "Inference validation must reject generated Swarm directives before they are used in a prompt.");
     }
 
     private static async Task CheckIdentityAndLatency(HttpListener listener, string baseUrl)

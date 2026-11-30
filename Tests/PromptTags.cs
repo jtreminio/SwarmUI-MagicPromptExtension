@@ -22,6 +22,7 @@ internal static class PromptTagChecks
         var onError = Parameter<string>("mponerror");
         var disableLlm = Parameter<bool>("disablellmrequest");
         var handler = new PromptHandler(new PromptCache(), useCache, model, instructions, postFilter, thinking, onError, disableLlm);
+        TakePromptChecks.Run();
         DecisionChecks.Run().GetAwaiter().GetResult();
         ModelStatsChecks.Run().GetAwaiter().GetResult();
         MagicPromptAudioChecks.Run().GetAwaiter().GetResult();

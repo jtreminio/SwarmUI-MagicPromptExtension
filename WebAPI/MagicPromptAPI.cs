@@ -8,6 +8,7 @@ using System.Net.Http;
 using Newtonsoft.Json;
 using Microsoft.AspNetCore.Html;
 using System.Net;
+using System.IO;
 using System.Text.RegularExpressions;
 using System.Linq;
 
@@ -40,6 +41,7 @@ public class MagicPromptAPI
         API.RegisterAPICall(ClearMagicPromptCache, false, MagicPromptPermissions.PermClearCache);
         API.RegisterAPICall(LLMAPICalls.GetMagicPromptModels, true, MagicPromptPermissions.PermGetModels);
         API.RegisterAPICall(OpenRouterDecisions.GetMagicPromptDecisionModels, true, MagicPromptPermissions.PermGetModels);
+        API.RegisterAPICall(MagicPromptResolveTake, true, Permissions.BasicImageGeneration);
         API.RegisterAPICall(GetMagicPromptStats, false, MagicPromptPermissions.PermReadStats);
         API.RegisterAPICall(ResetMagicPromptStats, false, MagicPromptPermissions.PermResetStats);
         // All key types must be added to the accepted list first
@@ -53,6 +55,47 @@ public class MagicPromptAPI
             new HtmlString("To use OpenRouter models in MagicPrompt, you must set your OpenRouter API key. OpenRouter gives you access to many different models through a single API."));
         RegisterApiKeyIfNeeded("openaiapi_local", "openaiapi", "OpenAI API (Local)", "#",
             new HtmlString("For connecting to local servers that implement the OpenAI API schema (like LM Studio, text-generation-webui, or LocalAI). You may need to provide API keys or connection details depending on your local setup."));
+    }
+
+    public static Task<JObject> MagicPromptResolveTake(Session session, JObject rawInput)
+    {
+        if (rawInput["phase"] is not JValue { Type: JTokenType.String } phase
+            || (string)phase is not ("audio" or "video")
+            || rawInput["rawPrompt"] is not JValue { Type: JTokenType.String } rawPrompt
+            || rawInput["parameters"] is not JObject parameters)
+        {
+            return Task.FromResult(CreateErrorResponse("Choose the audio or video phase and provide a prompt and generation parameters."));
+        }
+
+        try
+        {
+            parameters = (JObject)parameters.DeepClone();
+            parameters.Remove("extra_metadata");
+            parameters.Remove("prompt");
+            bool audio = (string)phase == "audio";
+            string userId = session?.User?.UserID ?? "";
+            JObject pending = rawInput["pending"] as JObject;
+            if (!audio && !TakePromptState.Verify(pending, userId))
+            {
+                return Task.FromResult(CreateErrorResponse("The interview audio prompt state could not be verified. Generate a new audio take."));
+            }
+            var input = T2IAPI.RequestToParams(session, parameters);
+            JObject result = MagicPromptExtension.CreatePromptHandler().ResolveTake(input, audio, (string)rawPrompt, pending);
+            if (audio)
+            {
+                TakePromptState.Sign((JObject)result["pending"], userId);
+            }
+            return Task.FromResult(result);
+        }
+        catch (SwarmReadableErrorException error)
+        {
+            return Task.FromResult(CreateErrorResponse(error.Message));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Logs.Warning($"MagicPrompt could not access the interview take key: {error.Message}");
+            return Task.FromResult(CreateErrorResponse("MagicPrompt could not verify the interview take. See SwarmUI logs."));
+        }
     }
 
     public static Task<JObject> ClearMagicPromptCache()
