@@ -335,6 +335,12 @@ internal static class ModelStatsChecks
             await Respond(call, new JObject { ["choices"] = new JArray(new JObject { ["message"] = new JObject { ["content"] = response } }) }.ToString());
         }
 
+        void CheckNoResponseMetadata(T2IParamInput input, string reason)
+        {
+            var extra = input.BuildExtraDataJObject();
+            Check(extra["mp_responses"] == null && extra["mp_response_layout"] == null, reason);
+        }
+
         var audio = Input("audio", 41);
         Task first = Task.Run(audio.ApplyLateSpecialLogic);
         await ExpectCall("groups/base", "base", "Base");
@@ -353,9 +359,31 @@ internal static class ModelStatsChecks
             && JToken.DeepEquals(combined["mp_responses"], new JObject { ["0"] = "Base", ["2"] = "Audio", ["3"] = "Video" }),
             "Resuming must retain saved answers and add only the outstanding selected response.");
 
+        foreach (string filter in new[] { "skip", "" })
+        {
+            var finished = Input(filter, filter == "" ? 46 : 45, combined);
+            Task finish = Task.Run(finished.ApplyLateSpecialLogic);
+            await ExpectCall("generation/default", "unused", "Rest");
+            await finish.WaitAsync(Deadline);
+            Check(finished.Get(T2IParamTypes.Prompt) == "BaseRestAudioVideo", "A completed run must still render its saved responses.");
+            CheckNoResponseMetadata(finished, "Completing a partial run must omit both response metadata fields.");
+        }
+
+        var dependency = Input("audio", 47, source: "<mpprompt|print=false:base><mpprompt|group=audio:<mpresponse[0]> audio>");
+        Task chain = Task.Run(dependency.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "base", "Base");
+        await ExpectCall("generation/default", "Base audio", "Audio");
+        await chain.WaitAsync(Deadline);
+        CheckNoResponseMetadata(dependency, "Dependencies count as processed even when their output is hidden.");
+
+        var ungrouped = Input("audio", 48, source: "<mpprompt:unused>");
+        await Task.Run(ungrouped.ApplyLateSpecialLogic).WaitAsync(Deadline);
+        CheckNoResponseMetadata(ungrouped, "An active filter on ungrouped tags must omit both response metadata fields.");
+
         var empty = Input("absent", 43);
         await Task.Run(empty.ApplyLateSpecialLogic).WaitAsync(Deadline);
-        Check(empty.Get(T2IParamTypes.Prompt) == "" && empty.BuildExtraDataJObject()["mp_responses"] is JObject { Count: 0 },
+        var emptyMeta = empty.BuildExtraDataJObject();
+        Check(empty.Get(T2IParamTypes.Prompt) == "" && emptyMeta["mp_responses"] is JObject { Count: 0 } && emptyMeta["mp_response_layout"]?.Type == JTokenType.String,
             "Ordinary generation with no matching group must neither call the provider nor inject old responses.");
 
         const string wildcard = "group-layout-fixture";

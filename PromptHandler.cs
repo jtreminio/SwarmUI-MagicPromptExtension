@@ -119,6 +119,8 @@ public class PromptHandler
         var modelId = userInput.Get(_paramModelId);
         var useCache = userInput.Get(_paramUseCache);
         var disableLlmRequest = userInput.Get(_paramDisableLlmRequest, defVal: false);
+        userInput.ExtraMeta.Remove("mp_responses");
+        userInput.ExtraMeta.Remove("mp_response_layout");
 
         if (userInput.ExtraMeta.Remove("mp_is_refining", out var isRefiningValue)
             && bool.TryParse(isRefiningValue as string, out var isRefining)
@@ -137,8 +139,6 @@ public class PromptHandler
             return;
         }
 
-        userInput.ExtraMeta.Remove("mp_responses");
-        userInput.ExtraMeta.Remove("mp_response_layout");
         var matches = MppromptRegex.Matches(prompt);
 
         if (matches.Count == 0)
@@ -159,13 +159,14 @@ public class PromptHandler
             userInput.ExtraMeta["original_prompt"] = prompt;
         }
 
-        var groups = new PromptGroups(userInput.Get(MagicPromptExtension.OnlyGroups, ""));
+        string onlyGroups = userInput.Get(MagicPromptExtension.OnlyGroups, "");
+        var groups = new PromptGroups(onlyGroups);
         var options = matches.Select(m => PromptTagSyntax.ReadOptions(m.Groups[1].Value, userInput)).ToArray();
         var bodies = matches.Select(m => PromptTagSyntax.DecodeParsedPrompt(m.Groups[2].Value, userInput)).ToArray();
         string original = PromptTagSyntax.RestoreLiteralBrackets(bodies[0], userInput);
         bool resuming = userInput.ExtraMeta.ContainsKey("mp_reuse_responses");
         bool missingModel = !disableLlmRequest && string.IsNullOrWhiteSpace(modelId);
-        string layout = resuming || !missingModel && !disableLlmRequest ? ResponseLayout(userInput, options, bodies) : null;
+        string layout = resuming ? ResponseLayout(userInput, options, bodies) : null;
         var saved = ReadSavedResponses(userInput, layout, matches.Count);
         var responses = new Dictionary<int, string>(saved);
         bool[] needed = options.Select(o => groups.Matches(o.Group)).ToArray();
@@ -217,10 +218,11 @@ public class PromptHandler
         }
 
         RecordModelsUsed(userInput, modelsUsed);
-        if (layout != null)
+        if (responses.Count < matches.Count && !string.IsNullOrWhiteSpace(onlyGroups) && options.Any(o => o.Group != null)
+            && (resuming || !disableLlmRequest))
         {
             userInput.ExtraMeta["mp_responses"] = JObject.FromObject(saved);
-            userInput.ExtraMeta["mp_response_layout"] = layout;
+            userInput.ExtraMeta["mp_response_layout"] = layout ?? ResponseLayout(userInput, options, bodies);
         }
 
         // Replace only source occurrences. Response text can itself contain literal prompt syntax.
