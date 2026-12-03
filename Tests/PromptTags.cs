@@ -22,6 +22,35 @@ internal static class PromptTagChecks
         var onError = Parameter<string>("mponerror");
         var disableLlm = Parameter<bool>("disablellmrequest");
         var handler = new PromptHandler(new PromptCache(), useCache, model, instructions, postFilter, thinking, onError, disableLlm);
+        var durableMetadata = new JObject
+        {
+            ["original_prompt"] = "<mpprompt|group=video:Source>",
+            ["mp_responses"] = new JObject { ["0"] = "2026-11-30T12:00:00Z" },
+            ["mp_response_layout"] = "saved-layout",
+            ["mp_variables"] = new JObject { ["character"] = "2026-11-30T12:00:00Z" },
+            ["mp_decisions"] = new JArray(new JObject { ["tag_index"] = 0, ["generation_skipped"] = true })
+        };
+        var resolved = T2IAPI.RequestToParams(null, new JObject { ["prompt"] = "Finalized", ["extra_metadata"] = durableMetadata });
+        handler.ProcessPrompt(resolved);
+        var carried = resolved.BuildExtraDataJObject();
+        if (!JToken.DeepEquals(carried["mp_responses"], durableMetadata["mp_responses"])
+            || !JToken.DeepEquals(carried["mp_response_layout"], durableMetadata["mp_response_layout"])
+            || !JToken.DeepEquals(carried["mp_variables"], durableMetadata["mp_variables"])
+            || !JToken.DeepEquals(carried["mp_decisions"], new JArray(new JObject { ["tag_index"] = 0 })))
+        {
+            throw new Exception("Resolved prompts must preserve typed native metadata without replaying an old skip.");
+        }
+
+        var incomplete = T2IAPI.RequestToParams(null, new JObject
+        {
+            ["prompt"] = "Finalized",
+            ["extra_metadata"] = new JObject { ["mp_responses"] = new JObject { ["0"] = "Saved answer" } }
+        });
+        handler.ProcessPrompt(incomplete);
+        if (incomplete.ExtraMeta.ContainsKey("mp_responses") || incomplete.ExtraMeta.ContainsKey("mp_response_layout"))
+        {
+            throw new Exception("Resolved prompts must drop an incomplete native response checkpoint.");
+        }
         PromptInspectorChecks.Run();
         DecisionChecks.Run().GetAwaiter().GetResult();
         ModelStatsChecks.Run().GetAwaiter().GetResult();

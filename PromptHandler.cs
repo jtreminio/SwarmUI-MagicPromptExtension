@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
@@ -119,8 +120,8 @@ public class PromptHandler
         var modelId = userInput.Get(_paramModelId);
         var useCache = userInput.Get(_paramUseCache);
         var disableLlmRequest = userInput.Get(_paramDisableLlmRequest, defVal: false);
-        userInput.ExtraMeta.Remove("mp_responses");
-        userInput.ExtraMeta.Remove("mp_response_layout");
+        userInput.ExtraMeta.Remove("mp_responses", out object carriedResponses);
+        userInput.ExtraMeta.Remove("mp_response_layout", out object carriedLayout);
 
         if (userInput.ExtraMeta.Remove("mp_is_refining", out var isRefiningValue)
             && bool.TryParse(isRefiningValue as string, out var isRefining)
@@ -145,6 +146,7 @@ public class PromptHandler
         {
             if (userInput.ExtraMeta.Remove("mp_reuse_responses"))
                 throw new SwarmReadableErrorException("MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags.");
+            PreserveResolvedMetadata(userInput, carriedLayout, carriedResponses);
             prompt = CleanOrphanedMpresponse(prompt);
             if (disableLlmRequest)
             {
@@ -167,7 +169,8 @@ public class PromptHandler
         bool resuming = userInput.ExtraMeta.ContainsKey("mp_reuse_responses");
         bool missingModel = !disableLlmRequest && string.IsNullOrWhiteSpace(modelId);
         string layout = resuming ? ResponseLayout(userInput, options, bodies) : null;
-        var saved = ReadSavedResponses(userInput, layout, matches.Count);
+        int[][] dependencies = bodies.Select((body, index) => BackwardReferences(body, index).ToArray()).ToArray();
+        var saved = ReadSavedResponses(userInput, layout, dependencies);
         var responses = new Dictionary<int, string>(saved);
         bool[] needed = options.Select(o => groups.Matches(o.Group)).ToArray();
 
@@ -175,10 +178,7 @@ public class PromptHandler
         for (int i = needed.Length - 1; i >= 0; i--)
         {
             if (!needed[i] || saved.ContainsKey(i)) continue;
-            foreach (Match reference in MpresponseRegex.Matches(bodies[i]))
-            {
-                if (int.TryParse(reference.Groups["index"].Value, out int index) && index < i) needed[index] = true;
-            }
+            foreach (int index in dependencies[i]) needed[index] = true;
         }
 
         if (missingModel && !resuming)
@@ -217,13 +217,12 @@ public class PromptHandler
                     matches[i].Value, variables, request, out bool received);
                 if (response is null) return; // Skip If matched.
                 responses[i] = response;
-                if (received) saved[i] = response;
+                if (received && dependencies[i].All(saved.ContainsKey)) saved[i] = response;
             }
         }
 
         RecordModelsUsed(userInput, modelsUsed);
-        if (responses.Count < matches.Count && !string.IsNullOrWhiteSpace(onlyGroups) && options.Any(o => o.Group != null)
-            && (resuming || !disableLlmRequest))
+        if (resuming || (!disableLlmRequest && (!string.IsNullOrWhiteSpace(onlyGroups) || options.Any(o => o.Group != null))))
         {
             userInput.ExtraMeta["mp_responses"] = JObject.FromObject(saved);
             userInput.ExtraMeta["mp_response_layout"] = layout ?? ResponseLayout(userInput, options, bodies);
@@ -249,35 +248,92 @@ public class PromptHandler
         FinalizePrompt(rendered.ToString(), null, userInput);
     }
 
+    private static void PreserveResolvedMetadata(T2IParamInput input, object layout, object responses)
+    {
+        if (layout is string hash && !string.IsNullOrWhiteSpace(hash)
+            && ReadMetadataToken(responses) is JObject answers && answers.Properties().All(item => IsResponse(item, out _)))
+        {
+            input.ExtraMeta["mp_response_layout"] = hash;
+            input.ExtraMeta["mp_responses"] = answers;
+        }
+        if (input.ExtraMeta.Remove("mp_variables", out object variables) && ReadMetadataToken(variables) is JObject tags
+            && tags.Properties().All(item => item.Value.Type == JTokenType.String))
+        {
+            input.ExtraMeta["mp_variables"] = tags.ToObject<Dictionary<string, string>>();
+        }
+        if (input.ExtraMeta.Remove("mp_decisions", out object decisions) && ReadMetadataToken(decisions) is JArray records
+            && records.All(record => record is JObject))
+        {
+            // A historical decision cannot skip the current generation.
+            foreach (JObject record in records)
+            {
+                if (record["generation_skipped"]?.Type != JTokenType.Boolean || (bool)record["generation_skipped"])
+                {
+                    record.Remove("generation_skipped");
+                }
+            }
+            input.ExtraMeta["mp_decisions"] = records;
+        }
+    }
+
+    private static JToken ReadMetadataToken(object value)
+    {
+        try
+        {
+            if (value is string json)
+            {
+                using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+                return JToken.Load(reader);
+            }
+            return value is JToken token ? token.DeepClone() : value is null ? null : JToken.FromObject(value);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsResponse(JProperty item, out int index) =>
+        int.TryParse(item.Name, out index) && index >= 0
+        && index.ToString(System.Globalization.CultureInfo.InvariantCulture) == item.Name && item.Value.Type == JTokenType.String;
+
     // Wildcards and repeats can change the numbering even for the same raw prompt.
     private static string ResponseLayout(T2IParamInput input, PromptTagOptions[] options, string[] bodies)
     {
         var tags = new JArray();
         for (int i = 0; i < options.Length; i++)
             tags.Add(new JArray(options[i].OriginalHeader ?? options[i].Instruction, PromptTagSyntax.RestoreLiteralBrackets(bodies[i], input)));
-        string source = new JArray(input.ExtraMeta["original_prompt"], tags).ToString(Newtonsoft.Json.Formatting.None);
+        string source = new JArray(input.ExtraMeta["original_prompt"], tags).ToString(Formatting.None);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
     }
 
-    private static Dictionary<int, string> ReadSavedResponses(T2IParamInput input, string layout, int count)
+    private static IEnumerable<int> BackwardReferences(string body, int position)
+    {
+        foreach (Match reference in MpresponseRegex.Matches(body))
+        {
+            if (int.TryParse(reference.Groups["index"].Value, out int index) && index < position)
+            {
+                yield return index;
+            }
+        }
+    }
+
+    private static Dictionary<int, string> ReadSavedResponses(T2IParamInput input, string layout, int[][] dependencies)
     {
         Dictionary<int, string> responses = [];
         if (!input.ExtraMeta.Remove("mp_reuse_responses", out object payload)) return responses;
         const string error = "MagicPrompt: the selected image's saved responses do not match this prompt and its expanded tags.";
-        JObject data;
-        try
-        {
-            using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(payload as string ?? "")) { DateParseHandling = Newtonsoft.Json.DateParseHandling.None };
-            data = JObject.Load(reader);
-        }
-        catch (Newtonsoft.Json.JsonException) { throw new SwarmReadableErrorException(error); }
-        if (data["layout"]?.Type != JTokenType.String || (string)data["layout"] != layout || data["responses"] is not JObject values)
+        if (ReadMetadataToken(payload as string) is not JObject data || data["layout"]?.Type != JTokenType.String
+            || (string)data["layout"] != layout || data["responses"] is not JObject values)
             throw new SwarmReadableErrorException(error);
         foreach (var item in values.Properties())
         {
-            if (!int.TryParse(item.Name, out int index) || index < 0 || index >= count || index.ToString(System.Globalization.CultureInfo.InvariantCulture) != item.Name
-                || item.Value.Type != JTokenType.String) throw new SwarmReadableErrorException(error);
+            if (!IsResponse(item, out int index) || index >= dependencies.Length) throw new SwarmReadableErrorException(error);
             responses.Add(index, (string)item.Value);
+        }
+        if (responses.Keys.Any(index => !dependencies[index].All(responses.ContainsKey)))
+        {
+            throw new SwarmReadableErrorException(error);
         }
         return responses;
     }

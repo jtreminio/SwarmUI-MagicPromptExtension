@@ -366,19 +366,103 @@ internal static class ModelStatsChecks
             await ExpectCall("generation/default", "unused", "Rest");
             await finish.WaitAsync(Deadline);
             Check(finished.Get(T2IParamTypes.Prompt) == "BaseRestAudioVideo", "A completed run must still render its saved responses.");
-            CheckNoResponseMetadata(finished, "Completing a partial run must omit both response metadata fields.");
+            var finishedMetadata = finished.BuildExtraDataJObject();
+            Check(JToken.DeepEquals(finishedMetadata["mp_responses"], new JObject { ["0"] = "Base", ["1"] = "Rest", ["2"] = "Audio", ["3"] = "Video" })
+                && JToken.DeepEquals(finishedMetadata["mp_response_layout"], combined["mp_response_layout"]),
+                "Completing a partial run must preserve every saved response and its layout.");
+
+            var replay = Input("", 100 + (filter == "" ? 46 : 45), finishedMetadata);
+            await Task.Run(replay.ApplyLateSpecialLogic).WaitAsync(Deadline);
+            Check(replay.Get(T2IParamTypes.Prompt) == finished.Get(T2IParamTypes.Prompt)
+                && JToken.DeepEquals(replay.BuildExtraDataJObject()["mp_responses"], finishedMetadata["mp_responses"]),
+                "A complete response map must replay without a provider request.");
         }
 
-        var dependency = Input("audio", 47, source: "<mpprompt|print=false:base><mpprompt|group=audio:<mpresponse[0]> audio>");
+        const string dependencyPrompt = "<mpprompt|print=false:base><mpprompt|group=audio:<mpresponse[0]> audio>";
+        var dependency = Input("audio", 47, source: dependencyPrompt);
         Task chain = Task.Run(dependency.ApplyLateSpecialLogic);
         await ExpectCall("generation/default", "base", "Base");
         await ExpectCall("generation/default", "Base audio", "Audio");
         await chain.WaitAsync(Deadline);
-        CheckNoResponseMetadata(dependency, "Dependencies count as processed even when their output is hidden.");
+        var dependencyMetadata = dependency.BuildExtraDataJObject();
+        Check(JToken.DeepEquals(dependencyMetadata["mp_responses"], new JObject { ["0"] = "Base", ["1"] = "Audio" })
+            && dependencyMetadata["mp_response_layout"]?.Type == JTokenType.String,
+            "A complete grouped run must store every answer, including hidden dependencies.");
+
+        var blankFilter = Input("", 49, source: dependencyPrompt);
+        Task all = Task.Run(blankFilter.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "base", "New Base");
+        await ExpectCall("generation/default", "New Base audio", "New Audio");
+        await all.WaitAsync(Deadline);
+        var blankMetadata = blankFilter.BuildExtraDataJObject();
+        Check(JToken.DeepEquals(blankMetadata["mp_responses"], new JObject { ["0"] = "New Base", ["1"] = "New Audio" })
+            && JToken.DeepEquals(blankMetadata["mp_response_layout"], dependencyMetadata["mp_response_layout"]),
+            "A grouped prompt must store all answers with a blank filter.");
+
+        var disabled = Input("", 50, source: dependencyPrompt);
+        T2IParamTypes.ApplyParameter("disablellmrequest", "true", disabled);
+        await Task.Run(disabled.ApplyLateSpecialLogic).WaitAsync(Deadline);
+        CheckNoResponseMetadata(disabled, "A disabled LLM must omit response metadata when there are no saved answers.");
+
+        const string fallbackPrompt = "<mpprompt|group=audio:usable><mpprompt|group=base:fallback>"
+            + "<mpprompt|group=visual:<mpresponse[1]> direct><mpprompt|group=video:<mpresponse:2> indirect>";
+        var fallback = Input("", 51, source: fallbackPrompt);
+        T2IParamTypes.ApplyParameter("mponerror", "fallback", fallback);
+        Task failed = Task.Run(fallback.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "usable", "Answer");
+        await Respond(await Receive(provider), "{}", 500);
+        await Respond(await Receive(provider), "{}", 500);
+        await ExpectCall("generation/default", "fallback direct", "Draft");
+        await ExpectCall("generation/default", "Draft indirect", "Draft Video");
+        await failed.WaitAsync(Deadline);
+        var fallbackMetadata = fallback.BuildExtraDataJObject();
+        Check(fallback.Get(T2IParamTypes.Prompt) == "AnswerfallbackDraftDraft Video"
+            && JToken.DeepEquals(fallbackMetadata["mp_responses"], new JObject { ["0"] = "Answer" })
+            && fallbackMetadata["mp_response_layout"]?.Type == JTokenType.String,
+            "Fallback and its dependent answers may render but must remain outstanding in the saved map.");
+
+        var damaged = (JObject)fallbackMetadata.DeepClone();
+        damaged["mp_responses"]["2"] = "Draft";
+        damaged["mp_responses"]["3"] = "Draft Video";
+        try
+        {
+            Input("absent", 54, damaged, fallbackPrompt).ApplyLateSpecialLogic();
+            throw new Exception("Saved responses accepted a missing producer.");
+        }
+        catch (SwarmReadableErrorException ex) when (ex.Message.Contains("do not match")) { }
+
+        var retried = Input("video", 54, fallbackMetadata, fallbackPrompt);
+        Task retry = Task.Run(retried.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "fallback", "New Base");
+        await ExpectCall("generation/default", "New Base direct", "New Visual");
+        await ExpectCall("generation/default", "New Visual indirect", "New Video");
+        await retry.WaitAsync(Deadline);
+        Check(retried.Get(T2IParamTypes.Prompt) == "AnswerNew BaseNew VisualNew Video"
+            && JToken.DeepEquals(retried.BuildExtraDataJObject()["mp_responses"], new JObject
+            {
+                ["0"] = "Answer", ["1"] = "New Base", ["2"] = "New Visual", ["3"] = "New Video"
+            }), "Resuming must replace stale answers after retrying their missing producer.");
 
         var ungrouped = Input("audio", 48, source: "<mpprompt:unused>");
         await Task.Run(ungrouped.ApplyLateSpecialLogic).WaitAsync(Deadline);
-        CheckNoResponseMetadata(ungrouped, "An active filter on ungrouped tags must omit both response metadata fields.");
+        var ungroupedMetadata = ungrouped.BuildExtraDataJObject();
+        Check(ungroupedMetadata["mp_responses"] is JObject { Count: 0 } && ungroupedMetadata["mp_response_layout"]?.Type == JTokenType.String,
+            "An active filter that excludes all ungrouped tags must store an empty response map and its layout.");
+
+        var ungroupedResume = Input("", 53, ungroupedMetadata, "<mpprompt:unused>");
+        Task resume = Task.Run(ungroupedResume.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "unused", "Now answered");
+        await resume.WaitAsync(Deadline);
+        var resumedMetadata = ungroupedResume.BuildExtraDataJObject();
+        Check(JToken.DeepEquals(resumedMetadata["mp_responses"], new JObject { ["0"] = "Now answered" })
+            && JToken.DeepEquals(resumedMetadata["mp_response_layout"], ungroupedMetadata["mp_response_layout"]),
+            "An ungrouped response map must survive reuse with a blank filter.");
+
+        var ordinary = Input("", 52, source: "<mpprompt:unfiltered>");
+        Task unfiltered = Task.Run(ordinary.ApplyLateSpecialLogic);
+        await ExpectCall("generation/default", "unfiltered", "Unfiltered");
+        await unfiltered.WaitAsync(Deadline);
+        CheckNoResponseMetadata(ordinary, "An unfiltered prompt with no grouped tags must omit both response metadata fields.");
 
         var empty = Input("absent", 43);
         await Task.Run(empty.ApplyLateSpecialLogic).WaitAsync(Deadline);
