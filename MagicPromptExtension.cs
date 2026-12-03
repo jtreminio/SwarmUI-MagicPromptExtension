@@ -113,7 +113,7 @@ public class MagicPromptExtension : Extension
 
         _paramPostFilter = T2IParamTypes.Register<string>(new T2IParamType(
             Name: "MP Post-Filter",
-            Description: "Strings to strip from LLM responses, one per line. Each line is removed as a literal match from every response. A line in the form \"FOO=BAR\" (double quotes required) instead replaces FOO with BAR.",
+            Description: "Filter each mpprompt tag's output, or the whole positive prompt when it has no mpprompt tags. Works with or without LLM requests. Enter one literal per line to remove it, or use \"FOO=BAR\" (double quotes required) to replace FOO with BAR.",
             Default: "",
             IgnoreIf: "",
             Group: paramGroup,
@@ -149,7 +149,7 @@ public class MagicPromptExtension : Extension
 
         _paramDisableLlmRequest = T2IParamTypes.Register<bool>(new T2IParamType(
             Name: "Disable LLM Request",
-            Description: "Skip LLM requests and cached responses, applying MP Post-Filter to the original mpprompt tag text instead. If there are no mpprompt tags, filter the whole prompt. No MP Model ID is required.",
+            Description: "Skip LLM requests and cached responses, using the original mpprompt tag text. No MP Model ID is required.",
             Default: "false",
             IgnoreIf: "false",
             Group: paramGroup,

@@ -90,6 +90,30 @@ internal static class PromptTagChecks
             return input;
         }
 
+        foreach (bool requestsDisabled in new[] { false, true })
+        {
+            var input = new T2IParamInput(null);
+            input.Set(T2IParamTypes.Prompt, "A red bird");
+            input.Set(postFilter, "\"red=red-winged\"");
+            if (requestsDisabled) input.Set(disableLlm, true);
+            input.ApplyLateSpecialLogic();
+            Equal("A red-winged bird", input.Get(T2IParamTypes.Prompt), $"tagless post-filter, requests disabled = {requestsDisabled}");
+        }
+
+        var configured = new T2IParamInput(null);
+        configured.Set(T2IParamTypes.Prompt, "A red bird");
+        configured.Set(model, "test-model");
+        configured.Set(useCache, true);
+        configured.Set(MagicPromptExtension.OnlyGroups, "audio");
+        configured.Set(Parameter<bool>("mpdecisionchecks"), true);
+        configured.ApplyLateSpecialLogic();
+        Equal("A red bird", configured.Get(T2IParamTypes.Prompt), "tagless prompt with post-filter off");
+        configured.Set(postFilter, "\"red=blue\"");
+        configured.ApplyLateSpecialLogic();
+        Equal("A blue bird", configured.Get(T2IParamTypes.Prompt), "tagless post-filter with model, cache, groups and decisions");
+
+        Check("outside red <mpprompt:red>", "outside red blue", disabled: false, filter: "\"red=blue\"");
+        Check(@"<mpprompt:red \<mpresponse[0]\>> <mpresponse[0]>", "blue <mpresponse[0]>", disabled: false, filter: "\"red=blue\"");
         const string grouped = "<mpprompt:A><mpprompt|group=audio:B><mpprompt|group=video:C>";
         foreach (var (filter, expected) in new[] {
             ("", "ABC"), ("audio", "B"), ("foo", ""), (" Audio ; VIDEO ", "BC"), ("audio,video", "BC"),

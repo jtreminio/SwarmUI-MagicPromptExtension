@@ -148,11 +148,7 @@ public class PromptHandler
                 throw new SwarmReadableErrorException("MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags.");
             PreserveResolvedMetadata(userInput, carriedLayout, carriedResponses);
             prompt = CleanOrphanedMpresponse(prompt);
-            if (disableLlmRequest)
-            {
-                prompt = ApplyPostFilter(prompt, userInput);
-            }
-            FinalizePrompt(prompt, "", userInput);
+            FinalizePrompt(ApplyGlobalPostFilter(prompt, userInput), "", userInput);
             return;
         }
 
@@ -183,13 +179,21 @@ public class PromptHandler
 
         if (missingModel && !resuming)
         {
-            int ordinal = 0;
-            prompt = MppromptRegex.Replace(prompt, _ =>
+            StringBuilder plain = new();
+            int offset = 0;
+            for (int i = 0; i < matches.Count; i++)
             {
-                int i = ordinal++;
-                return needed[i] ? bodies[i] : "";
-            });
-            FinalizePrompt(StripMpresponseTags(prompt), "", userInput);
+                Match tag = matches[i];
+                plain.Append(StripMpresponseTags(prompt[offset..tag.Index]));
+                if (needed[i])
+                {
+                    string body = PromptTagSyntax.RestoreLiteralBrackets(StripMpresponseTags(bodies[i]), userInput);
+                    plain.Append(ApplyGlobalPostFilter(body, userInput));
+                }
+                offset = tag.Index + tag.Length;
+            }
+            plain.Append(StripMpresponseTags(prompt[offset..]));
+            FinalizePrompt(plain.ToString(), "", userInput);
             return;
         }
 
@@ -441,7 +445,7 @@ public class PromptHandler
 
         if (userInput.Get(_paramOnError, defVal: OnErrorSkip).Equals(OnErrorFallback, StringComparison.OrdinalIgnoreCase))
         {
-            return content;
+            return ApplyGlobalPostFilter(content, userInput);
         }
 
         throw new SwarmReadableErrorException($"MagicPrompt: LLM request failed for tag #{tagIndex}, skipping this generation. {reason}");
@@ -629,14 +633,16 @@ public class PromptHandler
         return lineBreaks.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : lineBreaks[0].ToString();
     }
 
-    private string ApplyPostFilter(string response, T2IParamInput userInput, string inlinePostFilter = null)
+    private string ApplyGlobalPostFilter(string text, T2IParamInput userInput)
     {
         string postFilter = userInput.Get(_paramPostFilter, defVal: string.Empty);
-        if (!string.IsNullOrEmpty(postFilter))
-        {
-            response = ApplyPostFilters(response, postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        }
+        if (string.IsNullOrEmpty(postFilter)) return text;
+        return ApplyPostFilters(text, postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
 
+    private string ApplyPostFilter(string response, T2IParamInput userInput, string inlinePostFilter = null)
+    {
+        response = ApplyGlobalPostFilter(response, userInput);
         if (!string.IsNullOrEmpty(inlinePostFilter))
         {
             response = ApplyInlinePostFilter(response, inlinePostFilter);

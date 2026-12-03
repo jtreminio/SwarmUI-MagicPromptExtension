@@ -408,15 +408,16 @@ internal static class ModelStatsChecks
             + "<mpprompt|group=visual:<mpresponse[1]> direct><mpprompt|group=video:<mpresponse:2> indirect>";
         var fallback = Input("", 51, source: fallbackPrompt);
         T2IParamTypes.ApplyParameter("mponerror", "fallback", fallback);
+        T2IParamTypes.ApplyParameter("mppostfilter", "\"fallback=filtered\"", fallback);
         Task failed = Task.Run(fallback.ApplyLateSpecialLogic);
         await ExpectCall("generation/default", "usable", "Answer");
         await Respond(await Receive(provider), "{}", 500);
         await Respond(await Receive(provider), "{}", 500);
-        await ExpectCall("generation/default", "fallback direct", "Draft");
+        await ExpectCall("generation/default", "filtered direct", "Draft");
         await ExpectCall("generation/default", "Draft indirect", "Draft Video");
         await failed.WaitAsync(Deadline);
         var fallbackMetadata = fallback.BuildExtraDataJObject();
-        Check(fallback.Get(T2IParamTypes.Prompt) == "AnswerfallbackDraftDraft Video"
+        Check(fallback.Get(T2IParamTypes.Prompt) == "AnswerfilteredDraftDraft Video"
             && JToken.DeepEquals(fallbackMetadata["mp_responses"], new JObject { ["0"] = "Answer" })
             && fallbackMetadata["mp_response_layout"]?.Type == JTokenType.String,
             "Fallback and its dependent answers may render but must remain outstanding in the saved map.");
