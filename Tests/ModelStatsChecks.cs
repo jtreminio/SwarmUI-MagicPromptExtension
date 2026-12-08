@@ -309,6 +309,13 @@ internal static class ModelStatsChecks
         const string prompt = "<mpprompt|model=groups/base:base><mpprompt|group=skip:unused>"
             + "<mpprompt|group=audio;model=groups/audio:<mpresponse[0]>/<mpresponse:0> audio>"
             + "<mpprompt|group=video;model=groups/video:<mpresponse:2> video>";
+        // Captured from BuildExtraDataJObject after the audio generation at 32c6bb8.
+        var savedAudio = JObject.Parse("""
+            {
+                "mp_response_layout": "F3C28AC6DFD88E3EA503D498FFF0F8F405D5F0467CDCEC2811B1F089775D1772",
+                "mp_responses": { "0": "Base", "2": "Audio" }
+            }
+            """);
 
         T2IParamInput Input(string group, long seed, JObject previous = null, string source = prompt)
         {
@@ -347,17 +354,20 @@ internal static class ModelStatsChecks
         await ExpectCall("groups/audio", "Base/Base audio", "Audio");
         await first.WaitAsync(Deadline);
         var metadata = audio.BuildExtraDataJObject();
-        Check((string)metadata["original_prompt"] == prompt && JToken.DeepEquals(metadata["mp_responses"], new JObject { ["0"] = "Base", ["2"] = "Audio" })
+        Check((string)metadata["original_prompt"] == prompt && JToken.DeepEquals(metadata["mp_responses"], savedAudio["mp_responses"])
             && audio.Get(T2IParamTypes.Prompt) == "BaseAudio", "The selected group and its dependency must print and retain their source indices.");
+        Check(JToken.DeepEquals(metadata["mp_response_layout"], savedAudio["mp_response_layout"]),
+            "Grouped generation must persist the legacy saved-image layout.");
 
-        var video = Input("video", 42, metadata);
+        var video = Input("video", 42, savedAudio);
         Task next = Task.Run(video.ApplyLateSpecialLogic);
         await ExpectCall("groups/video", "Audio video", "Video");
         await next.WaitAsync(Deadline);
         var combined = video.BuildExtraDataJObject();
         Check(video.Get(T2IParamTypes.Prompt) == "BaseAudioVideo" && combined["mp_reuse_responses"] == null
+            && JToken.DeepEquals(combined["mp_response_layout"], savedAudio["mp_response_layout"])
             && JToken.DeepEquals(combined["mp_responses"], new JObject { ["0"] = "Base", ["2"] = "Audio", ["3"] = "Video" }),
-            "Resuming must retain saved answers and add only the outstanding selected response.");
+            "Resuming must consume the reuse marker, preserve the layout and add only the outstanding selected response.");
 
         foreach (string filter in new[] { "skip", "" })
         {
