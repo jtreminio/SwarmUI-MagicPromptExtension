@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <AssemblyName>SwarmUI-MagicPromptExtension</AssemblyName>
+    <RootNamespace>MagicPromptExtension</RootNamespace>
     <TargetFramework>net8.0</TargetFramework>
   </PropertyGroup>
 
@@ -16,10 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="bin/**/*.cs" />
-    <Compile Remove="obj/**/*.cs" />
-    <Compile Remove="Tests/**/*.cs" />
-    <Compile Remove="**/._*" />
+    <Compile Remove="Tests/**/*.cs;**/bin/**/*.cs;**/obj/**/*.cs;**/._*" />
   </ItemGroup>
 
 </Project>

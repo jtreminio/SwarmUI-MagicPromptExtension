@@ -1,4 +1,4 @@
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>Prompt request bodies for supported providers.</summary>
 public static class BackendSchema

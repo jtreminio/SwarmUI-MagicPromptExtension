@@ -1,9 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
-using Hartsy.Extensions.MagicPromptExtension;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+using MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI.Models;
 using LiteDB;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
@@ -11,6 +10,8 @@ using SwarmUI.Core;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 using SwarmUI.WebAPI;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class ModelStatsChecks
 {

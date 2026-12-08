@@ -1,7 +1,7 @@
 using Newtonsoft.Json.Linq;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 public class PromptCache
 {

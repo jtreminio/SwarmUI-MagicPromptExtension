@@ -1,6 +1,6 @@
 using Newtonsoft.Json;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+namespace MagicPromptExtension.WebAPI.Models;
 
 /// <summary>Provider-independent model catalog entry.</summary>
 public class ModelData

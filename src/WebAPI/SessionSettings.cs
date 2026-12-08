@@ -4,7 +4,7 @@ using Newtonsoft.Json.Linq;
 using SwarmUI.Core;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI;
+namespace MagicPromptExtension.WebAPI;
 
 public class SessionSettings : MagicPromptAPI
 {

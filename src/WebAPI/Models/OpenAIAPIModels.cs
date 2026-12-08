@@ -1,7 +1,7 @@
 ﻿using System.Text.Json.Serialization;
 using Newtonsoft.Json;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+namespace MagicPromptExtension.WebAPI.Models;
 
 public class OpenAIAPIResponse
 {

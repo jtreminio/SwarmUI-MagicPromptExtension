@@ -1,7 +1,7 @@
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+namespace MagicPromptExtension.WebAPI.Models;
 
 public class OpenRouterResponse
 {

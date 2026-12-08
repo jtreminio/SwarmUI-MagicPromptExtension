@@ -1,8 +1,9 @@
 using System.Net;
 using System.Text.Json;
-using Hartsy.Extensions.MagicPromptExtension;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class MagicPromptAudioChecks
 {

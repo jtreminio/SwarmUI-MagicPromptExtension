@@ -6,7 +6,7 @@ using Newtonsoft.Json.Linq;
 using SwarmUI.Core;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 internal static class ModelStats
 {

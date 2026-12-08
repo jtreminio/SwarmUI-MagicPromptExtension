@@ -2,11 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI;
+namespace MagicPromptExtension.WebAPI;
 
 /// <summary>Defines the type of error that occurred during API operations.
 /// These categories help classify errors across different LLM providers.</summary>

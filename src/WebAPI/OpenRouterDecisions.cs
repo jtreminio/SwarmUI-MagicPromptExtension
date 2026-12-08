@@ -5,7 +5,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI;
+namespace MagicPromptExtension.WebAPI;
 
 /// <summary>OpenRouter's native typed Decisions API, separate from chat completions.</summary>
 public class OpenRouterDecisions : LLMAPICalls

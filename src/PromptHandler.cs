@@ -1,12 +1,12 @@
 using System.IO;
 using System.Linq;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 public class PromptHandler
 {

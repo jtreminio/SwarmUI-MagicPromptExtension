@@ -1,8 +1,8 @@
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 public static class ModelListProvider
 {

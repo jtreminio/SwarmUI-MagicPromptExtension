@@ -5,7 +5,7 @@ using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>The expanded tag occurrences for one generation, in their original response-index order.</summary>
 internal sealed class PromptRun

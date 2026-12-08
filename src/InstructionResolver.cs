@@ -1,10 +1,10 @@
 using FreneticUtilities.FreneticExtensions;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 public static class InstructionResolver
 {

@@ -1,10 +1,10 @@
 using System.Text.RegularExpressions;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using SwarmUI.Core;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>
 /// MagicPrompt - an LLM-powered prompt enhancement tool.

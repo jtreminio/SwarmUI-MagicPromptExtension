@@ -1,10 +1,12 @@
 using System.Reflection;
-using Hartsy.Extensions.MagicPromptExtension;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 using SwarmUI.WebAPI;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class PromptTagChecks
 {
@@ -809,7 +811,7 @@ internal static class PromptTagChecks
 
         // Retired providers must not survive migration, while custom content and supported URLs do.
         var migrate =
-            typeof(Hartsy.Extensions.MagicPromptExtension.WebAPI.SessionSettings).GetMethod(
+            typeof(SessionSettings).GetMethod(
                 "RemoveUnsupportedBackends",
                 BindingFlags.NonPublic | BindingFlags.Static
             )!;

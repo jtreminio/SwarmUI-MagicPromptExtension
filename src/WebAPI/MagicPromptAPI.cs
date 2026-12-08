@@ -3,7 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+using MagicPromptExtension.WebAPI.Models;
 using Microsoft.AspNetCore.Html;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -11,7 +11,7 @@ using SwarmUI.Accounts;
 using SwarmUI.Utils;
 using SwarmUI.WebAPI;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI;
+namespace MagicPromptExtension.WebAPI;
 
 public static class MagicPromptPermissions
 {

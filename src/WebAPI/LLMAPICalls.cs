@@ -1,16 +1,16 @@
 using System.Buffers.Text;
 using System.Net.Http;
 using System.Text.Json;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI.Models;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.Utils;
 using SwarmUI.WebAPI;
-using static Hartsy.Extensions.MagicPromptExtension.BackendSchema;
+using static MagicPromptExtension.BackendSchema;
 
-namespace Hartsy.Extensions.MagicPromptExtension.WebAPI;
+namespace MagicPromptExtension.WebAPI;
 
 public class LLMAPICalls : MagicPromptAPI
 {

@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>Protects literal angle brackets while Swarm expands tags inside MagicPrompt content.</summary>
 internal static class PromptTagSyntax

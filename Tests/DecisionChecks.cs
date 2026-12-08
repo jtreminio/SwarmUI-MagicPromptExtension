@@ -1,7 +1,8 @@
-using Hartsy.Extensions.MagicPromptExtension;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Utils;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class DecisionChecks
 {

@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>Reports UTF-16 source ranges without running prompt processors or expanding user content.</summary>
 internal static class PromptInspector

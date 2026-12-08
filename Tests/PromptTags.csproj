@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <RootNamespace>MagicPromptExtension.Tests</RootNamespace>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <NuGetAudit>false</NuGetAudit>
@@ -9,9 +10,10 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Reference Include="$(SwarmBinaryDirectory)/*.dll" />
-    <Compile Include="../*.cs" />
-    <Compile Include="../WebAPI/**/*.cs" />
+    <Compile Include="../MagicPromptExtension.cs" />
+    <Compile Include="../src/**/*.cs" Exclude="$(DefaultItemExcludes);../src/**/bin/**;../src/**/obj/**;../src/**/.*/**;../src/**/._*" />
     <Compile Include="../../../GlobalUsings.cs" />
+    <Compile Remove="bin/**/*.cs;obj/**/*.cs;**/._*" />
   </ItemGroup>
   <ItemGroup Condition="'$(UseSwarmEngineSource)' == 'true'">
     <!-- Verify intentional batch skips against the current core source even before SwarmUI is rebuilt. -->

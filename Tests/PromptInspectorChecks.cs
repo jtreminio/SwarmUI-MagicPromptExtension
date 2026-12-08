@@ -1,5 +1,6 @@
-using Hartsy.Extensions.MagicPromptExtension;
 using Newtonsoft.Json.Linq;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class PromptInspectorChecks
 {

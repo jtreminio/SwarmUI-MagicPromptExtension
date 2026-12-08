@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
 using SwarmUI.Utils;
 
-namespace Hartsy.Extensions.MagicPromptExtension;
+namespace MagicPromptExtension;
 
 /// <summary>Reads bracketed instructions and variables, followed by optional pipe settings.</summary>
 internal sealed class PromptTagOptions

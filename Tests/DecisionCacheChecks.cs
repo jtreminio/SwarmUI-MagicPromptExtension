@@ -1,12 +1,13 @@
 using System.Reflection;
-using Hartsy.Extensions.MagicPromptExtension;
-using Hartsy.Extensions.MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
+
+namespace MagicPromptExtension.Tests;
 
 internal static class DecisionCacheChecks
 {
