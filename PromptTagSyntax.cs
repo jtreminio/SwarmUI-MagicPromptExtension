@@ -9,7 +9,9 @@ namespace Hartsy.Extensions.MagicPromptExtension;
 internal static class PromptTagSyntax
 {
     private const string QuotedValue = @"""(?:\\.|[^""\\])*""";
-    private const string FilterList = @"""[^""]+""(?:\s*,\s*""[^""]+"")*";
+    private const string QuotedFilter = @"""[^""]+""";
+    private const string FilterList = QuotedFilter + @"(?:\s*,\s*" + QuotedFilter + ")*";
+    internal static readonly Regex QuotedFilterRegex = new(QuotedFilter, RegexOptions.Compiled);
     // Post-filters use literal backslashes. Only quoted assignment values have escapes.
     private const string PipeItem = @"(?<pipeItem>\s*(?:" + FilterList + @"\s*|[\w-]+\s*=(?:\s*" + QuotedValue + @"\s*|[^;:""<>|]*)))";
 
@@ -18,7 +20,9 @@ internal static class PromptTagSyntax
 
     // Group 1 = optional encoded inline filter, Group 2 = optional user-facing inline filters,
     // Both <mpresponse:N> and <mpresponse[N]> capture the original zero-based index.
-    internal static readonly Regex MpresponseRegex = new(@"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>", RegexOptions.Compiled);
+    internal static readonly Regex MpresponseRegex = new(
+        @"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*(" + FilterList + @"\s*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>", RegexOptions.Compiled);
+    private const string InlinePostFilterTokenPrefix = "__mp_inline_post_filter__";
 
     // Capture the prefix for either grammar when locating children inside another tag.
     private const string TagName = @"[a-zA-Z][a-zA-Z0-9_-]*";
@@ -30,6 +34,35 @@ internal static class PromptTagSyntax
     private const string TagOptionsKey = "mp_tag_options";
     private const string TagVariablesKey = "mp_tag_variables";
     private const string ExplicitMppromptClose = "></mpprompt>";
+
+    internal static string StripResponseReferences(string text) => MpresponseRegex.Replace(text, "");
+
+    internal static string ProtectResponseFilters(string prompt)
+    {
+        return MpresponseRegex.Replace(prompt, match =>
+        {
+            if (!match.Groups[2].Success) return match.Value;
+            string filter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
+            return $"<mpresponse[{InlinePostFilterTokenPrefix}{filter}]:{match.Groups["index"].Value}>";
+        });
+    }
+
+    internal static string ReadResponseFilter(Match reference)
+    {
+        string parameter = reference.Groups[1].Value;
+        if (parameter.StartsWith(InlinePostFilterTokenPrefix, StringComparison.Ordinal))
+        {
+            try
+            {
+                return Encoding.UTF8.GetString(Convert.FromBase64String(parameter[InlinePostFilterTokenPrefix.Length..]));
+            }
+            catch (FormatException)
+            {
+                // An unrecognized token can still have a user-facing inline filter.
+            }
+        }
+        return reference.Groups[2].Value;
+    }
 
     internal static void ValidateHeaders(string prompt)
     {

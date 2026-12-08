@@ -114,6 +114,8 @@ internal static class PromptTagChecks
 
         Check("outside red <mpprompt:red>", "outside red blue", disabled: false, filter: "\"red=blue\"");
         Check(@"<mpprompt:red \<mpresponse[0]\>> <mpresponse[0]>", "blue <mpresponse[0]>", disabled: false, filter: "\"red=blue\"");
+        Check("""red <mpprompt|group=audio;print=false;"boat=ship":red <mpresponse:1>boat><mpprompt|group=video:red> <mpresponse:0>""",
+            "red blue boat", disabled: false, filter: "\"red=blue\"", groups: "audio");
         const string grouped = "<mpprompt:A><mpprompt|group=audio:B><mpprompt|group=video:C>";
         foreach (var (filter, expected) in new[] {
             ("", "ABC"), ("audio", "B"), ("foo", ""), (" Audio ; VIDEO ", "BC"), ("audio,video", "BC"),
@@ -155,6 +157,9 @@ internal static class PromptTagChecks
         Check("<mpprompt|\">:(=happy\",\"<8)=hat\":>:( <8)>", "happy hat");
         Check("<mpprompt|print=false:>:( <8)> <mpresponse|\">:(=happy\":0>", "happy <8)");
         Check("<mpprompt:>:( <8)> / <mporiginal>", ">:( <8) / >:( <8)");
+        Check("left\r\n\r\n<mpprompt:answer>\r\n\r\nright", "left\r\nanswer\r\nright");
+        Check(@"<mpprompt:literal \<mpresponse:1\> and \<mporiginal\>> / <mpresponse:0> / <mporiginal> / <mpprompt:other>",
+            "literal <mpresponse:1> and <mporiginal> / literal <mpresponse:1> and <mporiginal> / literal <mpresponse:1> and <mporiginal> / other");
         Check("<mpprompt:>:( <8)>", ">:( <8)", disabled: false);
         Check("<mpprompt:>:( <8)>", "happy hat", filter: "\">:(=happy\"\n\"<8)=hat\"");
         Check("<mpprompt:>", "");

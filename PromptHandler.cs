@@ -1,7 +1,5 @@
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -12,10 +10,6 @@ namespace Hartsy.Extensions.MagicPromptExtension;
 
 public class PromptHandler
 {
-    // After Swarm expansion only the optional header token and the body remain.
-    private static readonly Regex MppromptRegex = new(@"<mpprompt(?:\[([^\]]+)\])?:((?:[^<>]|<[^>]*>)+)>", RegexOptions.Compiled);
-    private static readonly Regex InlinePostFilterRegex = new(@"""[^""]+""", RegexOptions.Compiled);
-    private const string InlinePostFilterTokenPrefix = "__mp_inline_post_filter__";
     private readonly PromptCache _cache;
     private readonly T2IRegisteredParam<bool> _paramUseCache;
     private readonly T2IRegisteredParam<string> _paramModelId;
@@ -67,17 +61,7 @@ public class PromptHandler
             return $"<mpprompt[{PromptTagSyntax.StoreOptions(options, userInput)}]:";
         });
 
-        normalized = PromptTagSyntax.MpresponseRegex.Replace(normalized, match =>
-        {
-            if (!match.Groups[2].Success)
-            {
-                return match.Value;
-            }
-
-            var encodedFilter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
-            return $"<mpresponse[{InlinePostFilterTokenPrefix}{encodedFilter}]:{match.Groups["index"].Value}>";
-        });
-
+        normalized = PromptTagSyntax.ProtectResponseFilters(normalized);
         return PromptTagSyntax.ProtectLiteralBrackets(normalized, userInput);
     }
 
@@ -132,53 +116,33 @@ public class PromptHandler
             {
                 userInput.ExtraMeta["mp_variables"] = JObject.Parse(refinedVariablesJson).ToObject<Dictionary<string, string>>();
             }
-            FinalizePrompt(refinedPrompt, "", userInput);
+            FinalizePrompt(refinedPrompt, userInput);
             return;
         }
 
-        var matches = MppromptRegex.Matches(prompt);
-
-        if (matches.Count == 0)
+        var run = PromptRun.FromExpandedPrompt(prompt, userInput);
+        if (run is null)
         {
             if (userInput.ExtraMeta.Remove("mp_reuse_responses"))
                 throw new SwarmReadableErrorException("MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags.");
             PreserveResolvedMetadata(userInput, carriedLayout, carriedResponses);
             prompt = CleanOrphanedMpresponse(prompt);
-            FinalizePrompt(ApplyGlobalPostFilter(prompt, userInput), "", userInput);
+            FinalizePrompt(ApplyGlobalPostFilter(prompt, userInput), userInput);
             return;
         }
 
-        if (!userInput.ExtraMeta.ContainsKey("original_prompt"))
-        {
-            userInput.ExtraMeta["original_prompt"] = prompt;
-        }
-
-        var run = new PromptRun(matches, userInput, userInput.Get(MagicPromptExtension.OnlyGroups, ""));
         bool resuming = userInput.ExtraMeta.Remove("mp_reuse_responses", out object payload);
         if (resuming) run.RestoreSavedResponses(ReadMetadataToken(payload as string));
         bool missingModel = !disableLlmRequest && string.IsNullOrWhiteSpace(modelId);
 
         if (missingModel && !resuming)
         {
-            StringBuilder plain = new();
-            int offset = 0;
-            foreach (var tag in run.Tags)
-            {
-                plain.Append(StripMpresponseTags(prompt[offset..tag.Source.Index]));
-                if (tag.Needed)
-                {
-                    string body = PromptTagSyntax.RestoreLiteralBrackets(StripMpresponseTags(tag.Body), userInput);
-                    plain.Append(ApplyGlobalPostFilter(body, userInput));
-                }
-                offset = tag.Source.Index + tag.Source.Length;
-            }
-            plain.Append(StripMpresponseTags(prompt[offset..]));
-            FinalizePrompt(plain.ToString(), "", userInput);
+            FinalizePrompt(run.RenderWithoutModel(body => ApplyGlobalPostFilter(body, userInput)), userInput);
             return;
         }
 
         var modelsUsed = new List<string>();
-        var pending = run.Pending.ToArray();
+        var pending = run.PendingTags();
         PromptRequest request = null;
         if (pending.Length > 0 && !disableLlmRequest)
         {
@@ -187,7 +151,7 @@ public class PromptHandler
         }
         foreach (var tag in pending)
         {
-            string content = PromptTagSyntax.RestoreLiteralBrackets(ResolveMpresponseReferences(tag.Body, run, tag.Index), userInput);
+            string content = run.ResolveBody(tag);
             if (disableLlmRequest)
             {
                 run.RecordResponse(tag, ApplyPostFilter(content, userInput, tag.Options.InlineFilter), received: false);
@@ -196,8 +160,7 @@ public class PromptHandler
             {
                 string effectiveModel = ResolveModel(tag.Options.Model, userInput) ?? modelId;
                 modelsUsed.Add(effectiveModel);
-                string response = GetLlmResponse(content, userInput, tag.Options, effectiveModel, useCache, tag.Index,
-                    tag.Source.Value, tag.Variables, request, out bool received);
+                string response = GetLlmResponse(content, userInput, tag, effectiveModel, useCache, request, out bool received);
                 if (response is null) return; // Skip If matched.
                 run.RecordResponse(tag, response, received);
             }
@@ -205,31 +168,8 @@ public class PromptHandler
 
         RecordModelsUsed(userInput, modelsUsed);
         if (resuming || (!disableLlmRequest && run.Grouped))
-        {
-            userInput.ExtraMeta["mp_responses"] = run.SavedResponses;
-            userInput.ExtraMeta["mp_response_layout"] = run.Layout;
-        }
-
-        // Replace only source occurrences. Response text can itself contain literal prompt syntax.
-        string original = PromptTagSyntax.RestoreLiteralBrackets(run.Tags[0].Body, userInput);
-        StringBuilder rendered = new();
-        int start = 0;
-        bool previousPrinted = false;
-        for (int i = 0; i <= run.Tags.Length; i++)
-        {
-            var tag = i < run.Tags.Length ? run.Tags[i] : null;
-            int end = tag?.Source.Index ?? prompt.Length;
-            string gap = prompt[start..end];
-            bool print = tag?.Response != null && tag.Options.Print;
-            if (previousPrinted) gap = Regex.Replace(gap, @"\A[\r\n]+", m => NormalizeLineBreak(m.Value));
-            if (print) gap = Regex.Replace(gap, @"[\r\n]+\z", m => NormalizeLineBreak(m.Value));
-            rendered.Append(string.Join(original, gap.Split("<mporiginal>").Select(part => ResolveMpresponseReferences(part, run))));
-            if (tag is null) break;
-            if (print) rendered.Append(tag.Response.Trim());
-            start = tag.Source.Index + tag.Source.Length;
-            previousPrinted = print;
-        }
-        FinalizePrompt(rendered.ToString(), null, userInput);
+            run.SaveResponses();
+        FinalizePrompt(run.Render(), userInput, stripOriginalMarkers: false);
     }
 
     private static void PreserveResolvedMetadata(T2IParamInput input, object layout, object responses)
@@ -293,9 +233,9 @@ public class PromptHandler
         return new PromptRequest(response, timeoutMs, backendIdentity, checkDecisions, decisions);
     }
 
-    private string GetLlmResponse(string content, T2IParamInput userInput, PromptTagOptions options, string modelId, bool useCache, int tagIndex, string fullTag, IReadOnlyDictionary<string, string> variables, PromptRequest request, out bool received)
+    private string GetLlmResponse(string content, T2IParamInput userInput, PromptRun.Tag tag, string modelId, bool useCache, PromptRequest request, out bool received)
     {
-        bool checkDecisions = options.Decision ?? request.DefaultDecisionChecks;
+        bool checkDecisions = tag.Options.Decision ?? request.DefaultDecisionChecks;
         var decisions = checkDecisions ? request.Decisions : null;
         received = false;
         string response = null;
@@ -305,7 +245,7 @@ public class PromptHandler
         {
             var thinking = userInput.Get(_paramThinking, defVal: "none");
             var seed = userInput.Get(T2IParamTypes.Seed, -1);
-            var instructions = InstructionResolver.Resolve(request.SettingsResponse["settings"]?["instructions"], userInput, options.Instruction, _paramInstructions, variables);
+            var instructions = InstructionResolver.Resolve(request.SettingsResponse["settings"]?["instructions"], userInput, tag.Options.Instruction, _paramInstructions, tag.Variables);
             bool includeDecisionSource = decisions?.Questions.Length > 0;
             // Skip rules need an independent outcome per seed, even with broad cache reuse enabled.
             bool shareAcrossSeeds = useCache && decisions?.HasSkipRules != true;
@@ -324,7 +264,7 @@ public class PromptHandler
                 }, waitTimeoutMs, userInput.InterruptToken, out error, decisionIdentity);
             response = cached?.Text;
             if (checkDecisions && !string.IsNullOrEmpty(response))
-                decisionMatch = DecisionEvaluator.Replay(cached, userInput, tagIndex);
+                decisionMatch = DecisionEvaluator.Replay(cached, userInput, tag.Index);
         }
         catch (OperationCanceledException) when (userInput.InterruptToken.IsCancellationRequested)
         {
@@ -341,11 +281,11 @@ public class PromptHandler
         }
         if (string.IsNullOrEmpty(response))
         {
-            return HandleFailedResponse(content, userInput, tagIndex, fullTag, error);
+            return HandleFailedResponse(content, userInput, tag, error);
         }
 
         received = true;
-        return ApplyPostFilter(response, userInput, options.InlineFilter);
+        return ApplyPostFilter(response, userInput, tag.Options.InlineFilter);
     }
 
     // Older SwarmUI builds expose the event but only support refusing a generation via an error.
@@ -373,17 +313,17 @@ public class PromptHandler
     /// raw prompt text, or throws so that Swarm skips this one generation. Skipping only leaves the rest of a batch
     /// running when Swarm's "Continue After Errors" parameter is enabled; otherwise Swarm cancels the whole queue.
     /// </summary>
-    private string HandleFailedResponse(string content, T2IParamInput userInput, int tagIndex, string fullTag, string error)
+    private string HandleFailedResponse(string content, T2IParamInput userInput, PromptRun.Tag tag, string error)
     {
         var reason = string.IsNullOrWhiteSpace(error) ? "empty response from LLM" : error;
-        Logs.Error($"MagicPromptExtension.PromptHandler: LLM call failed for tag #{tagIndex} '{fullTag}': {reason}");
+        Logs.Error($"MagicPromptExtension.PromptHandler: LLM call failed for tag #{tag.Index} '{tag.Source.Value}': {reason}");
 
         if (userInput.Get(_paramOnError, defVal: OnErrorSkip).Equals(OnErrorFallback, StringComparison.OrdinalIgnoreCase))
         {
             return ApplyGlobalPostFilter(content, userInput);
         }
 
-        throw new SwarmReadableErrorException($"MagicPrompt: LLM request failed for tag #{tagIndex}, skipping this generation. {reason}");
+        throw new SwarmReadableErrorException($"MagicPrompt: LLM request failed for tag #{tag.Index}, skipping this generation. {reason}");
     }
 
     private static string MakeLlmRequest(string prompt, T2IParamInput userInput, string instructions, string modelId, string thinking,
@@ -416,25 +356,6 @@ public class PromptHandler
 
         var llmResponse = fetched?["response"]?.ToString();
         return string.IsNullOrWhiteSpace(llmResponse) ? null : llmResponse;
-    }
-
-    private static bool TryDecodeInlinePostFilter(string parameter, ref string inlinePostFilter)
-    {
-        if (!parameter.StartsWith(InlinePostFilterTokenPrefix, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        try
-        {
-            var encodedFilter = parameter[InlinePostFilterTokenPrefix.Length..];
-            inlinePostFilter = Encoding.UTF8.GetString(Convert.FromBase64String(encodedFilter));
-            return true;
-        }
-        catch (FormatException)
-        {
-            return false;
-        }
     }
 
     /// <summary>
@@ -511,92 +432,52 @@ public class PromptHandler
         userInput.Set(_paramModelId, string.Join(", ", distinct));
     }
 
-    /// <summary>
-    /// Resolves mpresponse references within text, substituting with previously obtained LLM responses.
-    /// </summary>
-    private static string ResolveMpresponseReferences(string text, PromptRun run, int limit = int.MaxValue)
-    {
-        return PromptTagSyntax.MpresponseRegex.Replace(text, m =>
-        {
-            if (!int.TryParse(m.Groups["index"].Value, out int refIndex))
-            {
-                return m.Value;
-            }
-
-            if (refIndex < limit && refIndex < run.Tags.Length && run.Tags[refIndex].Response is string answer)
-            {
-                var inlinePostFilter = m.Groups[2].Success ? m.Groups[2].Value : null;
-                if (m.Groups[1].Success)
-                {
-                    TryDecodeInlinePostFilter(m.Groups[1].Value, ref inlinePostFilter);
-                }
-                return ApplyInlinePostFilter(answer, inlinePostFilter);
-            }
-
-            if (limit == int.MaxValue)
-            {
-                return "";
-            }
-
-            Logs.Error($"MagicPromptExtension.PromptHandler: <mpresponse:{refIndex}> references future mpprompt (only {run.ResponseCount} responses available)");
-            return $"[ERROR: mpresponse:{refIndex} not yet available]";
-        });
-    }
-
     private static string CleanOrphanedMpresponse(string prompt)
     {
         if (PromptTagSyntax.MpresponseRegex.IsMatch(prompt))
         {
             Logs.Warning("MagicPromptExtension.PromptHandler: <mpresponse> found but no mpprompt tags exist");
-            return PromptTagSyntax.MpresponseRegex.Replace(prompt, "");
+            return PromptTagSyntax.StripResponseReferences(prompt);
         }
         return prompt;
-    }
-
-    private static string StripMpresponseTags(string prompt)
-    {
-        return PromptTagSyntax.MpresponseRegex.Replace(prompt, "");
-    }
-
-    private static string NormalizeLineBreak(string lineBreaks)
-    {
-        if (lineBreaks.Length == 0)
-        {
-            return "";
-        }
-
-        return lineBreaks.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : lineBreaks[0].ToString();
     }
 
     private string ApplyGlobalPostFilter(string text, T2IParamInput userInput)
     {
         string postFilter = userInput.Get(_paramPostFilter, defVal: string.Empty);
         if (string.IsNullOrEmpty(postFilter)) return text;
-        return ApplyPostFilters(text, postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        return PromptPostFilter.Apply(text, postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private string ApplyPostFilter(string response, T2IParamInput userInput, string inlinePostFilter = null)
+    private string ApplyPostFilter(string response, T2IParamInput userInput, string inlinePostFilter) =>
+        PromptPostFilter.ApplyInline(ApplyGlobalPostFilter(response, userInput), inlinePostFilter).Trim();
+
+    private static void FinalizePrompt(string prompt, T2IParamInput userInput, bool stripOriginalMarkers = true)
     {
-        response = ApplyGlobalPostFilter(response, userInput);
-        if (!string.IsNullOrEmpty(inlinePostFilter))
+        prompt = PromptTagSyntax.RestoreLiteralBrackets(prompt, userInput);
+        if (userInput.TryGet(T2IParamTypes.NegativePrompt, out string negativePrompt))
         {
-            response = ApplyInlinePostFilter(response, inlinePostFilter);
+            userInput.Set(T2IParamTypes.NegativePrompt, PromptTagSyntax.RestoreParsedPrompts(negativePrompt, userInput));
         }
-
-        return response.Trim();
+        PromptTagSyntax.ClearParsingState(userInput);
+        if (stripOriginalMarkers) prompt = prompt.Replace("<mporiginal>", "");
+        userInput.Set(T2IParamTypes.Prompt, prompt.Trim());
     }
+}
 
-    private static string ApplyInlinePostFilter(string response, string inlinePostFilter)
+internal static class PromptPostFilter
+{
+    internal static string ApplyInline(string response, string inlinePostFilter)
     {
         if (string.IsNullOrEmpty(inlinePostFilter))
         {
             return response;
         }
 
-        return ApplyPostFilters(response, InlinePostFilterRegex.Matches(inlinePostFilter).Select(match => match.Value)).Trim();
+        return Apply(response, PromptTagSyntax.QuotedFilterRegex.Matches(inlinePostFilter).Select(match => match.Value)).Trim();
     }
 
-    private static string ApplyPostFilters(string response, IEnumerable<string> filters)
+    internal static string Apply(string response, IEnumerable<string> filters)
     {
         foreach (var filter in filters)
         {
@@ -624,16 +505,5 @@ public class PromptHandler
         }
 
         return response;
-    }
-
-    private static void FinalizePrompt(string prompt, string originalMpprompt, T2IParamInput userInput)
-    {
-        prompt = PromptTagSyntax.RestoreLiteralBrackets(prompt, userInput);
-        if (userInput.TryGet(T2IParamTypes.NegativePrompt, out string negativePrompt))
-        {
-            userInput.Set(T2IParamTypes.NegativePrompt, PromptTagSyntax.RestoreParsedPrompts(negativePrompt, userInput));
-        }
-        PromptTagSyntax.ClearParsingState(userInput);
-        userInput.Set(T2IParamTypes.Prompt, (originalMpprompt == null ? prompt : prompt.Replace("<mporiginal>", originalMpprompt)).Trim());
     }
 }
