@@ -1,7 +1,9 @@
+using System.Reflection;
 using Hartsy.Extensions.MagicPromptExtension;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
+using SwarmUI.Backends;
 using SwarmUI.Core;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
@@ -42,6 +44,7 @@ internal static class DecisionCacheChecks
             CheckIdentityAndRecovery(selection);
             await CheckConcurrentReplay(selection);
             await CheckConcurrentReplay(selection, clearWhilePending: true);
+            if (Environment.GetEnvironmentVariable("MP_TEST_DECISION_BATCH") == "1") await CheckBatchSkip(selection);
             Console.WriteLine("Decision cache checks passed: ten seeds replay six prompts/four skips, invalidation, isolation, recovery, cancellation, eviction, concurrent reuse and clearing during active requests.");
         }
         finally
@@ -79,6 +82,18 @@ internal static class DecisionCacheChecks
         ["answer"] = skip, ["evaluator_model"] = "typesafe/test"
     });
 
+    private static T2IParamInput TaggedInput(long seed, string prompt, bool useCache = true, bool checkDecisions = true)
+    {
+        T2IParamInput input = new(null);
+        input.Set(T2IParamTypes.Prompt, prompt);
+        input.Set(T2IParamTypes.Seed, seed);
+        input.Set(Param<bool>("mpusecache"), useCache);
+        input.Set(Param<bool>("mpdecisionchecks"), checkDecisions);
+        input.Set(Param<string>("mpmodelid"), Model);
+        input.Set(Param<string>("mpinstructions"), "prompt");
+        return input;
+    }
+
     private static async Task CheckBatchReplay(DecisionEvaluator.Selection selection)
     {
         PromptCache cache = new();
@@ -110,13 +125,7 @@ internal static class DecisionCacheChecks
             int accepted = 0, skipped = 0;
             for (long seed = 42; seed < 52; seed++)
             {
-                T2IParamInput input = new(null);
-                input.Set(T2IParamTypes.Prompt, seed < 46 ? "<mpprompt:same input> <mpprompt:must never reach provider>" : "<mpprompt:same input>");
-                input.Set(T2IParamTypes.Seed, seed);
-                input.Set(Param<bool>("mpusecache"), useCache);
-                input.Set(Param<bool>("mpdecisionchecks"), true);
-                input.Set(Param<string>("mpmodelid"), Model);
-                input.Set(Param<string>("mpinstructions"), "prompt");
+                var input = TaggedInput(seed, seed < 46 ? "<mpprompt:same input> <mpprompt:must never reach provider>" : "<mpprompt:same input>", useCache);
                 handler.ProcessPrompt(input);
                 if (seed >= 46)
                 {
@@ -139,13 +148,7 @@ internal static class DecisionCacheChecks
             () => "unchecked", 1000, CancellationToken.None, out _);
         foreach (var (enabled, seed) in new[] { (false, 51L), (true, 51L), (false, 42L) })
         {
-            T2IParamInput input = new(null);
-            input.Set(T2IParamTypes.Prompt, "<mpprompt|decision=false:same input> <mpprompt[]|decision=true:same input> <mpprompt:same input>");
-            input.Set(T2IParamTypes.Seed, seed);
-            input.Set(Param<bool>("mpusecache"), true);
-            input.Set(Param<bool>("mpdecisionchecks"), enabled);
-            input.Set(Param<string>("mpmodelid"), Model);
-            input.Set(Param<string>("mpinstructions"), "prompt");
+            var input = TaggedInput(seed, "<mpprompt|decision=false:same input> <mpprompt[]|decision=true:same input> <mpprompt:same input>", checkDecisions: enabled);
             PromptHandler.NormalizeInlinePostFilters(input);
             input.PreparsePromptLikes();
             handler.ProcessPrompt(input);
@@ -160,6 +163,53 @@ internal static class DecisionCacheChecks
         }
         JObject after = await MagicPromptAPI.GetMagicPromptStats();
         Check(JToken.DeepEquals(before, after), "Replays must not record new latency, costs, completions or Skip If samples.");
+    }
+
+    private static async Task CheckBatchSkip(DecisionEvaluator.Selection selection)
+    {
+        bool nativeSkip = typeof(T2IEngine.PreGenerationEventParams).GetMethod("SkipGeneration", Type.EmptyTypes) != null;
+        var cache = (PromptCache)typeof(MagicPromptExtension).GetField("_promptCache", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+        // An unrelated slot already owns a backend wait on this shared claim.
+        using var claim = new Session().Claim(gens: 8, backendWaits: 1);
+        var previousBackends = Program.Backends;
+        var previousRefresh = Program.ModelRefreshEvent;
+        try
+        {
+            // Accepted slots reach backend selection and time out immediately. Skipped slots bypass it.
+            Program.Backends = new BackendHandler();
+            for (long seed = 1; seed <= 8; seed++)
+            {
+                // The registered late prompt handler must produce the current slot's decision.
+                Fetch(cache, selection, seed, () => Evaluate(seed, selection, (_, _) => Answer(seed == 1)));
+                var input = TaggedInput(seed, "<mpprompt:same input>");
+                input.ApplySpecialLogic();
+                List<string> errors = [];
+                await T2IEngine.CreateImageTask(input, $"{seed}", claim, _ => { }, errors.Add, isWS: false, backendTimeoutMin: 0,
+                    saveImages: (_, _) => throw new Exception("The batch fixture must not render media."), canCallTools: true);
+
+                if (seed != 1)
+                {
+                    Check(input.Get(T2IParamTypes.Prompt) == $"prompt-{seed}", $"Slot {seed} lost its accepted prompt.");
+                    Check(errors.Count == 1 && errors[0].Contains("Timeout!"), $"Slot {seed} must reach backend selection. Got [{string.Join(", ", errors)}].");
+                }
+                else if (nativeSkip)
+                    Check(errors.Count == 0, $"A native skip must be silent. Got [{string.Join(", ", errors)}].");
+                else
+                    Check(errors.Count == 1 && errors[0].Contains("matched Skip If 'yes'") && errors[0].Contains("Continue After Errors"),
+                        $"Expected a readable Skip If error. Got [{string.Join(", ", errors)}].");
+
+                if (nativeSkip)
+                    Check(!claim.ShouldCancel && claim.WaitingGenerations == 7 && claim.WaitingBackends == 1 && claim.LiveGens == 0,
+                        $"Slot {seed} changed a sibling's counters or cancelled the batch.");
+            }
+        }
+        finally
+        {
+            Program.Backends = previousBackends;
+            Program.ModelRefreshEvent = previousRefresh;
+            MagicPromptExtension.ClearPromptCache();
+        }
+        Console.WriteLine(nativeSkip ? "Verified native per-image skip and balanced backend waits." : "Verified readable Skip If error on an older engine.");
     }
 
     private static void CheckIdentityAndRecovery(DecisionEvaluator.Selection selection)

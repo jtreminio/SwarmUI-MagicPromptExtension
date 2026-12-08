@@ -1,10 +1,7 @@
 using Hartsy.Extensions.MagicPromptExtension;
 using Hartsy.Extensions.MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
-using SwarmUI.Core;
 using SwarmUI.Utils;
-using SwarmUI.Accounts;
-using SwarmUI.Text2Image;
 
 internal static class DecisionChecks
 {
@@ -31,7 +28,6 @@ internal static class DecisionChecks
         await CheckCancellation(source, Select(settings));
         await DecisionCacheChecks.Run();
         await CheckSkipRules(source);
-        if (Environment.GetEnvironmentVariable("MP_TEST_DECISION_BATCH") == "1") await CheckBatchSkip();
         List<JObject> requests = [];
         List<JObject> records = [];
         List<CancellationToken> requestDeadlines = [];
@@ -176,60 +172,5 @@ internal static class DecisionChecks
         scoped["decisions"]["questions"][0]["skipIf"] = "yes";
         if ((string)(await CheckScope("first"))?["decision_version"] != version)
             throw new Exception("Changing Skip If must not split the question's history.");
-    }
-
-    private static async Task CheckBatchSkip()
-    {
-        bool nativeSkip = typeof(T2IEngine.PreGenerationEventParams).GetMethod("SkipGeneration", Type.EmptyTypes) != null;
-        var session = new Session();
-        // An unrelated slot already owns a backend wait on this shared claim.
-        using Session.GenClaim claim = session.Claim(gens: 8, backendWaits: 1);
-        int ordinaryErrors = 0, skipErrors = 0;
-        void FailAcceptedSlot(T2IEngine.PreGenerationEventParams args)
-        {
-            if (args.UserInput.Get(T2IParamTypes.Seed) != 1)
-            {
-                throw new SwarmReadableErrorException("ordinary generation error");
-            }
-        }
-        T2IEngine.PreGenerateEvent += FailAcceptedSlot;
-        try
-        {
-            for (int i = 1; i <= 8; i++)
-            {
-                T2IParamInput input = new(null);
-                input.Set(T2IParamTypes.Seed, (long)i);
-                if (i == 1)
-                {
-                    DecisionEvaluator.AddMetadata(input, [JObject.Parse("""{"tag_index":0,"decision":{"title":"Refusal"},"skip_if":"yes","generation_skipped":true}""")]);
-                }
-                await T2IEngine.CreateImageTask(input, $"{i}", claim, _ => { }, error =>
-                {
-                    if (!nativeSkip && i == 1 && error.Contains("matched Skip If 'yes'") && error.Contains("Continue After Errors"))
-                    {
-                        skipErrors++;
-                        return;
-                    }
-                    if (error != "ordinary generation error")
-                    {
-                        throw new Exception($"Unexpected generation error: {error}");
-                    }
-                    ordinaryErrors++;
-                }, false, (_, _) => throw new Exception("The batch fixture must not render media."));
-                if (nativeSkip && (claim.ShouldCancel || claim.WaitingGenerations != 7 || claim.WaitingBackends != 1 || claim.LiveGens != 0))
-                {
-                    throw new Exception($"Slot {i} changed a sibling's counters or cancelled the batch.");
-                }
-            }
-            if (ordinaryErrors != 7 || skipErrors != (nativeSkip ? 0 : 1))
-            {
-                throw new Exception($"Unexpected batch result: {ordinaryErrors} ordinary errors and {skipErrors} skip errors.");
-            }
-        }
-        finally
-        {
-            T2IEngine.PreGenerateEvent -= FailAcceptedSlot;
-        }
-        Console.WriteLine(nativeSkip ? "Verified native per-image skip and balanced backend waits." : "Verified readable Skip If error on an older engine.");
     }
 }
