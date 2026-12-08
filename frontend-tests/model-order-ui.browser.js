@@ -26,7 +26,7 @@ async page => {
         MP.modelCatalogs[mpCatalogKey(mpSettingsDraft)] = catalog;
         renderModelSettings();
       }, {backend,catalog,key});
-      await page.locator(`#${id}Trigger`).click();
+      await page.locator(`#${id}Trigger`).press('Enter');
       const listOrder = await page.locator(`#${id}Panel input[type=checkbox]`).evaluateAll(boxes => boxes.map(box => box.value));
       const chipOrder = await page.locator(`#${id}Trigger [data-remove-model]`).evaluateAll(chips => chips.map(chip => chip.dataset.removeModel));
       check(JSON.stringify(listOrder) === JSON.stringify(expected), `${backend} ${id} list order: ${listOrder}`);
