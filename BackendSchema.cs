@@ -12,15 +12,21 @@ public static class BackendSchema
 
     public sealed record AudioInput(string Data, string Format);
 
-    public static string NormalizeThinking(string thinking) => thinking?.Trim().ToLowerInvariant() switch
-    {
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        _ => "none"
-    };
+    public static string NormalizeThinking(string thinking) =>
+        thinking?.Trim().ToLowerInvariant() switch
+        {
+            "low" => "low",
+            "medium" => "medium",
+            "high" => "high",
+            _ => "none",
+        };
 
-    public static object GetSchemaType(string type, MessageContent content, string model, string thinking = "none")
+    public static object GetSchemaType(
+        string type,
+        MessageContent content,
+        string model,
+        string thinking = "none"
+    )
     {
         if (content == null || string.IsNullOrEmpty(model))
         {
@@ -49,7 +55,13 @@ public static class BackendSchema
             {
                 parts.Add(new { type = "text", text = content.Text });
             }
-            parts.Add(new { type = "input_audio", input_audio = new { data = audio.Data, format = audio.Format } });
+            parts.Add(
+                new
+                {
+                    type = "input_audio",
+                    input_audio = new { data = audio.Data, format = audio.Format },
+                }
+            );
             userContent = parts;
         }
         messages.Add(new { role = "user", content = userContent });
@@ -59,14 +71,15 @@ public static class BackendSchema
             ["messages"] = messages.ToArray(),
             ["temperature"] = 1.0,
             ["top_p"] = 0.9,
-            ["stream"] = false
+            ["stream"] = false,
         };
         if (type == "openrouter")
         {
             body["max_completion_tokens"] = 96000;
-            body["reasoning"] = thinking == "none"
-                ? new { enabled = false, exclude = true }
-                : new { effort = thinking, exclude = true };
+            body["reasoning"] =
+                thinking == "none"
+                    ? new { enabled = false, exclude = true }
+                    : new { effort = thinking, exclude = true };
         }
         else
         {
@@ -75,7 +88,7 @@ public static class BackendSchema
                 "low" => 2024,
                 "medium" => 4072,
                 "high" => 8168,
-                _ => 1000
+                _ => 1000,
             };
             if (thinking != "none")
             {

@@ -91,10 +91,10 @@ public class OpenRouterChoice
 {
     [JsonProperty("finish_reason")]
     public string FinishReason { get; set; }
-    
+
     [JsonProperty("native_finish_reason")]
     public string NativeFinishReason { get; set; }
-    
+
     [JsonProperty("index")]
     public int Index { get; set; }
 
@@ -122,7 +122,12 @@ public class OpenRouterContentConverter : JsonConverter
         return true;
     }
 
-    public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+    public override object ReadJson(
+        JsonReader reader,
+        Type objectType,
+        object existingValue,
+        JsonSerializer serializer
+    )
     {
         try
         {

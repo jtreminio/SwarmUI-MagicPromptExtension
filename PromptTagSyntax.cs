@@ -12,39 +12,76 @@ internal static class PromptTagSyntax
     private const string QuotedFilter = @"""[^""]+""";
     private const string FilterList = QuotedFilter + @"(?:\s*,\s*" + QuotedFilter + ")*";
     internal static readonly Regex QuotedFilterRegex = new(QuotedFilter, RegexOptions.Compiled);
-    // Post-filters use literal backslashes. Only quoted assignment values have escapes.
-    private const string PipeItem = @"(?<pipeItem>\s*(?:" + FilterList + @"\s*|[\w-]+\s*=(?:\s*" + QuotedValue + @"\s*|[^;:""<>|]*)))";
 
-    private const string MppromptHeader = @"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|" + PipeItem + "(?:;" + PipeItem + @")*)?:";
-    internal static readonly Regex MppromptHeaderRegex = new(MppromptHeader, RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    // Post-filters use literal backslashes. Only quoted assignment values have escapes.
+    private const string PipeItem =
+        @"(?<pipeItem>\s*(?:"
+        + FilterList
+        + @"\s*|[\w-]+\s*=(?:\s*"
+        + QuotedValue
+        + @"\s*|[^;:""<>|]*)))";
+
+    private const string MppromptHeader =
+        @"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|"
+        + PipeItem
+        + "(?:;"
+        + PipeItem
+        + @")*)?:";
+    internal static readonly Regex MppromptHeaderRegex = new(
+        MppromptHeader,
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
 
     // Group 1 = optional encoded inline filter, Group 2 = optional user-facing inline filters,
     // Both <mpresponse:N> and <mpresponse[N]> capture the original zero-based index.
     internal static readonly Regex MpresponseRegex = new(
-        @"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*(" + FilterList + @"\s*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>", RegexOptions.Compiled);
+        @"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*("
+            + FilterList
+            + @"\s*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>",
+        RegexOptions.Compiled
+    );
     private const string InlinePostFilterTokenPrefix = "__mp_inline_post_filter__";
 
     // Capture the prefix for either grammar when locating children inside another tag.
     private const string TagName = @"[a-zA-Z][a-zA-Z0-9_-]*";
-    private const string SwarmHeader = "<" + TagName + @"(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))";
-    internal static readonly Regex TagHeaderRegex = new(@"\G(?=<(" + TagName + "))(?:(?i:" + MppromptHeader + ")|" + SwarmHeader + ")", RegexOptions.Compiled);
-    private static readonly Regex GreaterThanEmoteRegex = new(@"\G>[:;=8xX][-^']?[()\[\]DPp/\\|oO]", RegexOptions.Compiled);
+    private const string SwarmHeader =
+        "<"
+        + TagName
+        + @"(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))";
+    internal static readonly Regex TagHeaderRegex = new(
+        @"\G(?=<(" + TagName + "))(?:(?i:" + MppromptHeader + ")|" + SwarmHeader + ")",
+        RegexOptions.Compiled
+    );
+    private static readonly Regex GreaterThanEmoteRegex = new(
+        @"\G>[:;=8xX][-^']?[()\[\]DPp/\\|oO]",
+        RegexOptions.Compiled
+    );
     private const string LiteralEscapeKey = "mp_literal_escape";
     private const string ParsedPromptsKey = "mp_parsed_prompts";
     private const string TagOptionsKey = "mp_tag_options";
     private const string TagVariablesKey = "mp_tag_variables";
     private const string ExplicitMppromptClose = "></mpprompt>";
 
-    internal static string StripResponseReferences(string text) => MpresponseRegex.Replace(text, "");
+    internal static string StripResponseReferences(string text) =>
+        MpresponseRegex.Replace(text, "");
 
     internal static string ProtectResponseFilters(string prompt)
     {
-        return MpresponseRegex.Replace(prompt, match =>
-        {
-            if (!match.Groups[2].Success) return match.Value;
-            string filter = Convert.ToBase64String(Encoding.UTF8.GetBytes(match.Groups[2].Value));
-            return $"<mpresponse[{InlinePostFilterTokenPrefix}{filter}]:{match.Groups["index"].Value}>";
-        });
+        return MpresponseRegex.Replace(
+            prompt,
+            match =>
+            {
+                if (!match.Groups[2].Success)
+                {
+                    return match.Value;
+                }
+
+                string filter = Convert.ToBase64String(
+                    Encoding.UTF8.GetBytes(match.Groups[2].Value)
+                );
+                return $"<mpresponse[{InlinePostFilterTokenPrefix}{filter}]:{match.Groups["index"].Value}>";
+            }
+        );
     }
 
     internal static string ReadResponseFilter(Match reference)
@@ -54,7 +91,9 @@ internal static class PromptTagSyntax
         {
             try
             {
-                return Encoding.UTF8.GetString(Convert.FromBase64String(parameter[InlinePostFilterTokenPrefix.Length..]));
+                return Encoding.UTF8.GetString(
+                    Convert.FromBase64String(parameter[InlinePostFilterTokenPrefix.Length..])
+                );
             }
             catch (FormatException)
             {
@@ -76,7 +115,9 @@ internal static class PromptTagSyntax
             Match header = MppromptHeaderRegex.Match(prompt, opening.Index);
             if (!header.Success || header.Index != opening.Index)
             {
-                throw new SwarmReadableErrorException("MagicPrompt: invalid tag options. Close the bracket and any quoted value, then add ':' before the prompt.");
+                throw new SwarmReadableErrorException(
+                    "MagicPrompt: invalid tag options. Close the bracket and any quoted value, then add ':' before the prompt."
+                );
             }
             end = header.Index + header.Length;
         }
@@ -88,7 +129,9 @@ internal static class PromptTagSyntax
     /// </summary>
     internal static string ProtectLiteralBrackets(string prompt, T2IParamInput input)
     {
-        string escape = input.ExtraMeta.TryGetValue(LiteralEscapeKey, out object existing) ? (string)existing : $"__mp_literal_{Guid.NewGuid():N}_";
+        string escape = input.ExtraMeta.TryGetValue(LiteralEscapeKey, out object existing)
+            ? (string)existing
+            : $"__mp_literal_{Guid.NewGuid():N}_";
         StringBuilder result = new();
         int start = 0;
         foreach (Match header in MppromptHeaderRegex.Matches(prompt))
@@ -117,7 +160,12 @@ internal static class PromptTagSyntax
         return protectedPrompt;
     }
 
-    internal static int FindMppromptEnd(string prompt, int start, out int closingLength, Dictionary<int, int> nestedEnds = null)
+    internal static int FindMppromptEnd(
+        string prompt,
+        int start,
+        out int closingLength,
+        Dictionary<int, int> nestedEnds = null
+    )
     {
         int end = -1;
         closingLength = 1;
@@ -129,8 +177,11 @@ internal static class PromptTagSyntax
             }
             else if (prompt[i] == '<')
             {
-                if (prompt.AsSpan(i).StartsWith("<mpprompt", StringComparison.OrdinalIgnoreCase)
-                    && MppromptHeaderRegex.Match(prompt, i) is { Success: true } nextPrompt && nextPrompt.Index == i)
+                if (
+                    prompt.AsSpan(i).StartsWith("<mpprompt", StringComparison.OrdinalIgnoreCase)
+                    && MppromptHeaderRegex.Match(prompt, i) is { Success: true } nextPrompt
+                    && nextPrompt.Index == i
+                )
                 {
                     break;
                 }
@@ -142,7 +193,11 @@ internal static class PromptTagSyntax
             }
             else if (prompt[i] == '>')
             {
-                if (prompt.AsSpan(i).StartsWith(ExplicitMppromptClose, StringComparison.OrdinalIgnoreCase))
+                if (
+                    prompt
+                        .AsSpan(i)
+                        .StartsWith(ExplicitMppromptClose, StringComparison.OrdinalIgnoreCase)
+                )
                 {
                     closingLength = ExplicitMppromptClose.Length;
                     return i;
@@ -184,9 +239,13 @@ internal static class PromptTagSyntax
         {
             next[i] = next[i + 1];
             if (prompt[i] == '\\' && i + 1 < prompt.Length && prompt[i + 1] is '<' or '>')
+            {
                 next[i] = next[i + 2];
+            }
             else if (prompt[i] == '>' && !IsGreaterThanEmote(prompt, i))
+            {
                 next[i] = i;
+            }
             else if (prompt[i] == '<')
             {
                 Match header = TagHeaderRegex.Match(prompt, i);
@@ -194,7 +253,10 @@ internal static class PromptTagSyntax
                 {
                     int close = next[i + header.Length];
                     ends[i] = close;
-                    if (close >= 0) next[i] = next[close + 1];
+                    if (close >= 0)
+                    {
+                        next[i] = next[close + 1];
+                    }
                 }
             }
         }
@@ -234,7 +296,13 @@ internal static class PromptTagSyntax
         return -1;
     }
 
-    private static void ProtectContent(string prompt, int start, int end, string escape, StringBuilder result)
+    private static void ProtectContent(
+        string prompt,
+        int start,
+        int end,
+        string escape,
+        StringBuilder result
+    )
     {
         for (int i = start; i < end; i++)
         {
@@ -271,7 +339,10 @@ internal static class PromptTagSyntax
 
     internal static string RestoreLiteralBrackets(string text, T2IParamInput input)
     {
-        if (input.ExtraMeta.TryGetValue(LiteralEscapeKey, out object value) && value is string escape)
+        if (
+            input.ExtraMeta.TryGetValue(LiteralEscapeKey, out object value)
+            && value is string escape
+        )
         {
             return text.Replace(escape + "lt__", "<").Replace(escape + "gt__", ">");
         }
@@ -279,10 +350,14 @@ internal static class PromptTagSyntax
     }
 
     /// <summary>Expands a local assignment once, using the same literal-bracket protection as prompt content.</summary>
-    internal static string ParseVariableValue(string text, T2IPromptHandling.PromptTagContext context)
+    internal static string ParseVariableValue(
+        string text,
+        T2IPromptHandling.PromptTagContext context
+    )
     {
         string escape = context.Input.ExtraMeta.TryGetValue(LiteralEscapeKey, out object value)
-            ? (string)value : $"__mp_literal_{Guid.NewGuid():N}_";
+            ? (string)value
+            : $"__mp_literal_{Guid.NewGuid():N}_";
         StringBuilder protectedValue = new();
         ProtectContent(text, 0, text.Length, escape, protectedValue);
         string protectedText = protectedValue.ToString();
@@ -304,7 +379,9 @@ internal static class PromptTagSyntax
     // Swarm accepts bracket pre-data. Keep the parsed header opaque during wildcard and batch expansion.
     internal static string StoreOptions(PromptTagOptions options, T2IParamInput input)
     {
-        var headers = input.ExtraMeta.GetValueOrDefault(TagOptionsKey) as ImmutableDictionary<string, PromptTagOptions>
+        var headers =
+            input.ExtraMeta.GetValueOrDefault(TagOptionsKey)
+                as ImmutableDictionary<string, PromptTagOptions>
             ?? ImmutableDictionary<string, PromptTagOptions>.Empty;
         string token = $"__mp_options_{Guid.NewGuid():N}__";
         input.ExtraMeta[TagOptionsKey] = headers.Add(token, options);
@@ -313,32 +390,54 @@ internal static class PromptTagSyntax
 
     internal static PromptTagOptions ReadOptions(string preData, T2IParamInput input)
     {
-        return preData != null && input.ExtraMeta.GetValueOrDefault(TagOptionsKey) is ImmutableDictionary<string, PromptTagOptions> headers
-            && headers.TryGetValue(preData, out var options) ? options : PromptTagOptions.Parse(preData);
+        return
+            preData != null
+            && input.ExtraMeta.GetValueOrDefault(TagOptionsKey)
+                is ImmutableDictionary<string, PromptTagOptions> headers
+            && headers.TryGetValue(preData, out var options)
+            ? options
+            : PromptTagOptions.Parse(preData);
     }
 
-    internal static void SaveTagVariables(string token, Dictionary<string, string> variables, T2IParamInput input)
+    internal static void SaveTagVariables(
+        string token,
+        Dictionary<string, string> variables,
+        T2IParamInput input
+    )
     {
-        if (!input.ExtraMeta.TryGetValue(TagVariablesKey, out object value)
-            || value is not Dictionary<string, Dictionary<string, string>> snapshots)
+        if (
+            !input.ExtraMeta.TryGetValue(TagVariablesKey, out object value)
+            || value is not Dictionary<string, Dictionary<string, string>> snapshots
+        )
         {
             snapshots = new();
             input.ExtraMeta[TagVariablesKey] = snapshots;
         }
-        snapshots[token] = variables.ToDictionary(pair => pair.Key, pair => RestoreLiteralBrackets(pair.Value, input));
+        snapshots[token] = variables.ToDictionary(
+            pair => pair.Key,
+            pair => RestoreLiteralBrackets(pair.Value, input)
+        );
     }
 
-    internal static IReadOnlyDictionary<string, string> GetTagVariables(string token, T2IParamInput input)
+    internal static IReadOnlyDictionary<string, string> GetTagVariables(
+        string token,
+        T2IParamInput input
+    )
     {
-        return input.ExtraMeta.TryGetValue(TagVariablesKey, out object value)
+        return
+            input.ExtraMeta.TryGetValue(TagVariablesKey, out object value)
             && value is Dictionary<string, Dictionary<string, string>> snapshots
-            && snapshots.TryGetValue(token, out var variables) ? variables : null;
+            && snapshots.TryGetValue(token, out var variables)
+            ? variables
+            : null;
     }
 
     /// <summary>Keeps expanded wildcard/variable text opaque until the late LLM handler reads it.</summary>
     internal static string EncodeParsedPrompt(string text, T2IParamInput input)
     {
-        var encodedPrompts = input.ExtraMeta.GetValueOrDefault(ParsedPromptsKey) as ImmutableDictionary<string, string>
+        var encodedPrompts =
+            input.ExtraMeta.GetValueOrDefault(ParsedPromptsKey)
+                as ImmutableDictionary<string, string>
             ?? ImmutableDictionary<string, string>.Empty;
         if (encodedPrompts.ContainsKey(text))
         {
@@ -353,8 +452,11 @@ internal static class PromptTagSyntax
     // Keep escaped brackets protected until response references have been resolved.
     internal static string DecodeParsedPrompt(string text, T2IParamInput input)
     {
-        if (input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
-            && value is ImmutableDictionary<string, string> encodedPrompts && encodedPrompts.TryGetValue(text, out string decoded))
+        if (
+            input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
+            && value is ImmutableDictionary<string, string> encodedPrompts
+            && encodedPrompts.TryGetValue(text, out string decoded)
+        )
         {
             return decoded;
         }
@@ -364,18 +466,25 @@ internal static class PromptTagSyntax
     /// <summary>Restores tokens in prompt fields that the late LLM handler does not process.</summary>
     internal static string RestoreParsedPrompts(string text, T2IParamInput input)
     {
-        if (input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
-            && value is ImmutableDictionary<string, string> encodedPrompts)
+        if (
+            input.ExtraMeta.TryGetValue(ParsedPromptsKey, out object value)
+            && value is ImmutableDictionary<string, string> encodedPrompts
+        )
         {
             foreach (var pair in encodedPrompts)
             {
                 text = text.Replace(pair.Key, pair.Value);
             }
         }
-        if (input.ExtraMeta.GetValueOrDefault(TagOptionsKey) is ImmutableDictionary<string, PromptTagOptions> headers)
+        if (
+            input.ExtraMeta.GetValueOrDefault(TagOptionsKey)
+            is ImmutableDictionary<string, PromptTagOptions> headers
+        )
         {
             foreach (var (token, options) in headers)
+            {
                 text = text.Replace($"<mpprompt[{token}]:", options.OriginalHeader);
+            }
         }
         return RestoreLiteralBrackets(text, input);
     }

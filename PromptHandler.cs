@@ -21,8 +21,14 @@ public class PromptHandler
     private readonly T2IRegisteredParam<bool> _paramDecisionChecks;
     private readonly T2IRegisteredParam<string> _paramDecisionQuestion;
     private readonly T2IRegisteredParam<string> _paramDecisionModelId;
-    private sealed record PromptRequest(JObject SettingsResponse, int TimeoutMs, string BackendIdentity,
-        bool DefaultDecisionChecks, DecisionEvaluator.Selection Decisions);
+
+    private sealed record PromptRequest(
+        JObject SettingsResponse,
+        int TimeoutMs,
+        string BackendIdentity,
+        bool DefaultDecisionChecks,
+        DecisionEvaluator.Selection Decisions
+    );
 
     public const string OnErrorSkip = "skip";
     public const string OnErrorFallback = "fallback";
@@ -54,12 +60,19 @@ public class PromptHandler
     internal static string NormalizePromptTags(string prompt, T2IParamInput userInput)
     {
         PromptTagSyntax.ValidateHeaders(prompt);
-        var normalized = PromptTagSyntax.MppromptHeaderRegex.Replace(prompt, match =>
-        {
-            var options = PromptTagOptions.FromHeader(match);
-            if (!match.Groups["pipeItem"].Success && options.Variables.Count == 0) return match.Value;
-            return $"<mpprompt[{PromptTagSyntax.StoreOptions(options, userInput)}]:";
-        });
+        var normalized = PromptTagSyntax.MppromptHeaderRegex.Replace(
+            prompt,
+            match =>
+            {
+                var options = PromptTagOptions.FromHeader(match);
+                if (!match.Groups["pipeItem"].Success && options.Variables.Count == 0)
+                {
+                    return match.Value;
+                }
+
+                return $"<mpprompt[{PromptTagSyntax.StoreOptions(options, userInput)}]:";
+            }
+        );
 
         normalized = PromptTagSyntax.ProtectResponseFilters(normalized);
         return PromptTagSyntax.ProtectLiteralBrackets(normalized, userInput);
@@ -76,7 +89,8 @@ public class PromptHandler
         T2IRegisteredParam<bool> paramDisableLlmRequest,
         T2IRegisteredParam<bool> paramDecisionChecks = null,
         T2IRegisteredParam<string> paramDecisionQuestion = null,
-        T2IRegisteredParam<string> paramDecisionModelId = null)
+        T2IRegisteredParam<string> paramDecisionModelId = null
+    )
     {
         _cache = cache;
         _paramUseCache = paramUseCache;
@@ -103,18 +117,30 @@ public class PromptHandler
         userInput.ExtraMeta.Remove("mp_responses", out object carriedResponses);
         userInput.ExtraMeta.Remove("mp_response_layout", out object carriedLayout);
 
-        if (userInput.ExtraMeta.Remove("mp_is_refining", out var isRefiningValue)
+        if (
+            userInput.ExtraMeta.Remove("mp_is_refining", out var isRefiningValue)
             && bool.TryParse(isRefiningValue as string, out var isRefining)
-            && isRefining)
+            && isRefining
+        )
         {
-            if (!userInput.ExtraMeta.Remove("mp_refined_prompt", out var refinedPromptValue) || refinedPromptValue is not string refinedPrompt)
+            if (
+                !userInput.ExtraMeta.Remove("mp_refined_prompt", out var refinedPromptValue)
+                || refinedPromptValue is not string refinedPrompt
+            )
             {
-                throw new SwarmUserErrorException("Refine Img requires a finalized prompt in the selected image metadata.");
+                throw new SwarmUserErrorException(
+                    "Refine Img requires a finalized prompt in the selected image metadata."
+                );
             }
             // Restore variables after prompt parsing so they only carry forward as metadata.
-            if (userInput.ExtraMeta.Remove("mp_refined_variables", out var refinedVariablesValue) && refinedVariablesValue is string refinedVariablesJson)
+            if (
+                userInput.ExtraMeta.Remove("mp_refined_variables", out var refinedVariablesValue)
+                && refinedVariablesValue is string refinedVariablesJson
+            )
             {
-                userInput.ExtraMeta["mp_variables"] = JObject.Parse(refinedVariablesJson).ToObject<Dictionary<string, string>>();
+                userInput.ExtraMeta["mp_variables"] = JObject
+                    .Parse(refinedVariablesJson)
+                    .ToObject<Dictionary<string, string>>();
             }
             FinalizePrompt(refinedPrompt, userInput);
             return;
@@ -124,7 +150,12 @@ public class PromptHandler
         if (run is null)
         {
             if (userInput.ExtraMeta.Remove("mp_reuse_responses"))
-                throw new SwarmReadableErrorException("MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags.");
+            {
+                throw new SwarmReadableErrorException(
+                    "MagicPrompt: the saved responses belong to a prompt with MagicPrompt tags."
+                );
+            }
+
             PreserveResolvedMetadata(userInput, carriedLayout, carriedResponses);
             prompt = CleanOrphanedMpresponse(prompt);
             FinalizePrompt(ApplyGlobalPostFilter(prompt, userInput), userInput);
@@ -132,12 +163,19 @@ public class PromptHandler
         }
 
         bool resuming = userInput.ExtraMeta.Remove("mp_reuse_responses", out object payload);
-        if (resuming) run.RestoreSavedResponses(ReadMetadataToken(payload as string));
+        if (resuming)
+        {
+            run.RestoreSavedResponses(ReadMetadataToken(payload as string));
+        }
+
         bool missingModel = !disableLlmRequest && string.IsNullOrWhiteSpace(modelId);
 
         if (missingModel && !resuming)
         {
-            FinalizePrompt(run.RenderWithoutModel(body => ApplyGlobalPostFilter(body, userInput)), userInput);
+            FinalizePrompt(
+                run.RenderWithoutModel(body => ApplyGlobalPostFilter(body, userInput)),
+                userInput
+            );
             return;
         }
 
@@ -146,7 +184,13 @@ public class PromptHandler
         PromptRequest request = null;
         if (pending.Length > 0 && !disableLlmRequest)
         {
-            if (missingModel) throw new SwarmReadableErrorException("MagicPrompt: select an MP Model ID to run the remaining tags.");
+            if (missingModel)
+            {
+                throw new SwarmReadableErrorException(
+                    "MagicPrompt: select an MP Model ID to run the remaining tags."
+                );
+            }
+
             request = PrepareRequest(userInput, pending.Select(tag => tag.Options));
         }
         foreach (var tag in pending)
@@ -154,44 +198,80 @@ public class PromptHandler
             string content = run.ResolveBody(tag);
             if (disableLlmRequest)
             {
-                run.RecordResponse(tag, ApplyPostFilter(content, userInput, tag.Options.InlineFilter), received: false);
+                run.RecordResponse(
+                    tag,
+                    ApplyPostFilter(content, userInput, tag.Options.InlineFilter),
+                    received: false
+                );
             }
             else
             {
                 string effectiveModel = ResolveModel(tag.Options.Model, userInput) ?? modelId;
                 modelsUsed.Add(effectiveModel);
-                string response = GetLlmResponse(content, userInput, tag, effectiveModel, useCache, request, out bool received);
-                if (response is null) return; // Skip If matched.
+                string response = GetLlmResponse(
+                    content,
+                    userInput,
+                    tag,
+                    effectiveModel,
+                    useCache,
+                    request,
+                    out bool received
+                );
+                if (response is null)
+                {
+                    return; // Skip If matched.
+                }
+
                 run.RecordResponse(tag, response, received);
             }
         }
 
         RecordModelsUsed(userInput, modelsUsed);
         if (resuming || (!disableLlmRequest && run.Grouped))
+        {
             run.SaveResponses();
+        }
+
         FinalizePrompt(run.Render(), userInput, stripOriginalMarkers: false);
     }
 
-    private static void PreserveResolvedMetadata(T2IParamInput input, object layout, object responses)
+    private static void PreserveResolvedMetadata(
+        T2IParamInput input,
+        object layout,
+        object responses
+    )
     {
-        if (layout is string hash && !string.IsNullOrWhiteSpace(hash)
-            && ReadMetadataToken(responses) is JObject answers && answers.Properties().All(item => PromptRun.IsSavedResponse(item, out _)))
+        if (
+            layout is string hash
+            && !string.IsNullOrWhiteSpace(hash)
+            && ReadMetadataToken(responses) is JObject answers
+            && answers.Properties().All(item => PromptRun.IsSavedResponse(item, out _))
+        )
         {
             input.ExtraMeta["mp_response_layout"] = hash;
             input.ExtraMeta["mp_responses"] = answers;
         }
-        if (input.ExtraMeta.Remove("mp_variables", out object variables) && ReadMetadataToken(variables) is JObject tags
-            && tags.Properties().All(item => item.Value.Type == JTokenType.String))
+        if (
+            input.ExtraMeta.Remove("mp_variables", out object variables)
+            && ReadMetadataToken(variables) is JObject tags
+            && tags.Properties().All(item => item.Value.Type == JTokenType.String)
+        )
         {
             input.ExtraMeta["mp_variables"] = tags.ToObject<Dictionary<string, string>>();
         }
-        if (input.ExtraMeta.Remove("mp_decisions", out object decisions) && ReadMetadataToken(decisions) is JArray records
-            && records.All(record => record is JObject))
+        if (
+            input.ExtraMeta.Remove("mp_decisions", out object decisions)
+            && ReadMetadataToken(decisions) is JArray records
+            && records.All(record => record is JObject)
+        )
         {
             // A historical decision cannot skip the current generation.
             foreach (JObject record in records)
             {
-                if (record["generation_skipped"]?.Type != JTokenType.Boolean || (bool)record["generation_skipped"])
+                if (
+                    record["generation_skipped"]?.Type != JTokenType.Boolean
+                    || (bool)record["generation_skipped"]
+                )
                 {
                     record.Remove("generation_skipped");
                 }
@@ -206,10 +286,15 @@ public class PromptHandler
         {
             if (value is string json)
             {
-                using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+                using var reader = new JsonTextReader(new StringReader(json))
+                {
+                    DateParseHandling = DateParseHandling.None,
+                };
                 return JToken.Load(reader);
             }
-            return value is JToken token ? token.DeepClone() : value is null ? null : JToken.FromObject(value);
+            return value is JToken token ? token.DeepClone()
+                : value is null ? null
+                : JToken.FromObject(value);
         }
         catch (JsonException)
         {
@@ -217,23 +302,50 @@ public class PromptHandler
         }
     }
 
-    private PromptRequest PrepareRequest(T2IParamInput userInput, IEnumerable<PromptTagOptions> pending)
+    private PromptRequest PrepareRequest(
+        T2IParamInput userInput,
+        IEnumerable<PromptTagOptions> pending
+    )
     {
         JObject response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
         JObject settings = response["settings"] as JObject;
-        int timeoutMs = LLMAPICalls.GetChatBackendTimeoutMs(settings, out string backendIdentity, out string endpoint);
-        bool checkDecisions = _paramDecisionChecks != null && userInput.Get(_paramDecisionChecks, defVal: false);
+        int timeoutMs = LLMAPICalls.GetChatBackendTimeoutMs(
+            settings,
+            out string backendIdentity,
+            out string endpoint
+        );
+        bool checkDecisions =
+            _paramDecisionChecks != null && userInput.Get(_paramDecisionChecks, defVal: false);
         DecisionEvaluator.Selection decisions = null;
         if (pending.Any(options => options.Decision ?? checkDecisions))
         {
-            string selectedId = _paramDecisionQuestion != null ? userInput.Get(_paramDecisionQuestion, defVal: "") : "";
-            string selectedModel = _paramDecisionModelId != null ? userInput.Get(_paramDecisionModelId, defVal: "") : "";
-            decisions = DecisionEvaluator.ResolveSelection(settings?["decisions"], selectedId, endpoint, selectedModel);
+            string selectedId =
+                _paramDecisionQuestion != null
+                    ? userInput.Get(_paramDecisionQuestion, defVal: "")
+                    : "";
+            string selectedModel =
+                _paramDecisionModelId != null
+                    ? userInput.Get(_paramDecisionModelId, defVal: "")
+                    : "";
+            decisions = DecisionEvaluator.ResolveSelection(
+                settings?["decisions"],
+                selectedId,
+                endpoint,
+                selectedModel
+            );
         }
         return new PromptRequest(response, timeoutMs, backendIdentity, checkDecisions, decisions);
     }
 
-    private string GetLlmResponse(string content, T2IParamInput userInput, PromptRun.Tag tag, string modelId, bool useCache, PromptRequest request, out bool received)
+    private string GetLlmResponse(
+        string content,
+        T2IParamInput userInput,
+        PromptRun.Tag tag,
+        string modelId,
+        bool useCache,
+        PromptRequest request,
+        out bool received
+    )
     {
         bool checkDecisions = tag.Options.Decision ?? request.DefaultDecisionChecks;
         var decisions = checkDecisions ? request.Decisions : null;
@@ -245,26 +357,70 @@ public class PromptHandler
         {
             var thinking = userInput.Get(_paramThinking, defVal: "none");
             var seed = userInput.Get(T2IParamTypes.Seed, -1);
-            var instructions = InstructionResolver.Resolve(request.SettingsResponse["settings"]?["instructions"], userInput, tag.Options.Instruction, _paramInstructions, tag.Variables);
+            var instructions = InstructionResolver.Resolve(
+                request.SettingsResponse["settings"]?["instructions"],
+                userInput,
+                tag.Options.Instruction,
+                _paramInstructions,
+                tag.Variables
+            );
             bool includeDecisionSource = decisions?.Questions.Length > 0;
             // Skip rules need an independent outcome per seed, even with broad cache reuse enabled.
             bool shareAcrossSeeds = useCache && decisions?.HasSkipRules != true;
-            string decisionIdentity = checkDecisions ? decisions?.CacheIdentity ?? "no-remote-decisions" : null;
-            int waitTimeoutMs = (int)Math.Min(int.MaxValue, request.TimeoutMs + 90_000L * (decisions?.Questions.Length ?? 0));
-            PromptCache.Response cached = _cache.GetOrCreateResponse(content, instructions, modelId, thinking,
-                request.BackendIdentity, seed, shareAcrossSeeds, () =>
+            string decisionIdentity = checkDecisions
+                ? decisions?.CacheIdentity ?? "no-remote-decisions"
+                : null;
+            int waitTimeoutMs = (int)
+                Math.Min(
+                    int.MaxValue,
+                    request.TimeoutMs + 90_000L * (decisions?.Questions.Length ?? 0)
+                );
+            PromptCache.Response cached = _cache.GetOrCreateResponse(
+                content,
+                instructions,
+                modelId,
+                thinking,
+                request.BackendIdentity,
+                seed,
+                shareAcrossSeeds,
+                () =>
                 {
-                    string text = MakeLlmRequest(content, userInput, instructions, modelId, thinking, includeDecisionSource,
-                        request.SettingsResponse, out JObject fetched);
+                    string text = MakeLlmRequest(
+                        content,
+                        userInput,
+                        instructions,
+                        modelId,
+                        thinking,
+                        includeDecisionSource,
+                        request.SettingsResponse,
+                        out JObject fetched
+                    );
                     return checkDecisions
-                        ? DecisionEvaluator.CheckResponse(text, fetched, decisions,
-                            (check, token) => OpenRouterDecisions.RequestAsync(check, token, request.SettingsResponse["settings"] as JObject, userInput.SourceSession),
-                            userInput.InterruptToken)
+                        ? DecisionEvaluator.CheckResponse(
+                            text,
+                            fetched,
+                            decisions,
+                            (check, token) =>
+                                OpenRouterDecisions.RequestAsync(
+                                    check,
+                                    token,
+                                    request.SettingsResponse["settings"] as JObject,
+                                    userInput.SourceSession
+                                ),
+                            userInput.InterruptToken
+                        )
                         : new PromptCache.Response(text);
-                }, waitTimeoutMs, userInput.InterruptToken, out error, decisionIdentity);
+                },
+                waitTimeoutMs,
+                userInput.InterruptToken,
+                out error,
+                decisionIdentity
+            );
             response = cached?.Text;
             if (checkDecisions && !string.IsNullOrEmpty(response))
+            {
                 decisionMatch = DecisionEvaluator.Replay(cached, userInput, tag.Index);
+            }
         }
         catch (OperationCanceledException) when (userInput.InterruptToken.IsCancellationRequested)
         {
@@ -290,18 +446,28 @@ public class PromptHandler
 
     // Older SwarmUI builds expose the event but only support refusing a generation via an error.
     private static readonly Action<T2IEngine.PreGenerationEventParams> SkipGeneration =
-        typeof(T2IEngine.PreGenerationEventParams).GetMethod("SkipGeneration", Type.EmptyTypes)
+        typeof(T2IEngine.PreGenerationEventParams)
+            .GetMethod("SkipGeneration", Type.EmptyTypes)
             ?.CreateDelegate<Action<T2IEngine.PreGenerationEventParams>>();
 
     internal static void SkipMatchedGeneration(T2IEngine.PreGenerationEventParams generation)
     {
-        if (generation.UserInput.ExtraMeta.TryGetValue("mp_decisions", out object value) && value is JArray records
-            && records.OfType<JObject>().FirstOrDefault(record => (bool?)record["generation_skipped"] == true) is JObject match)
+        if (
+            generation.UserInput.ExtraMeta.TryGetValue("mp_decisions", out object value)
+            && value is JArray records
+            && records
+                .OfType<JObject>()
+                .FirstOrDefault(record => (bool?)record["generation_skipped"] == true)
+                is JObject match
+        )
         {
-            string reason = $"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
+            string reason =
+                $"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
             if (SkipGeneration is null)
             {
-                throw new SwarmReadableErrorException($"{reason} Enable Continue After Errors to continue the batch on this SwarmUI build.");
+                throw new SwarmReadableErrorException(
+                    $"{reason} Enable Continue After Errors to continue the batch on this SwarmUI build."
+                );
             }
             Logs.Info(reason);
             SkipGeneration(generation);
@@ -313,37 +479,61 @@ public class PromptHandler
     /// raw prompt text, or throws so that Swarm skips this one generation. Skipping only leaves the rest of a batch
     /// running when Swarm's "Continue After Errors" parameter is enabled; otherwise Swarm cancels the whole queue.
     /// </summary>
-    private string HandleFailedResponse(string content, T2IParamInput userInput, PromptRun.Tag tag, string error)
+    private string HandleFailedResponse(
+        string content,
+        T2IParamInput userInput,
+        PromptRun.Tag tag,
+        string error
+    )
     {
         var reason = string.IsNullOrWhiteSpace(error) ? "empty response from LLM" : error;
-        Logs.Error($"MagicPromptExtension.PromptHandler: LLM call failed for tag #{tag.Index} '{tag.Source.Value}': {reason}");
+        Logs.Error(
+            $"MagicPromptExtension.PromptHandler: LLM call failed for tag #{tag.Index} '{tag.Source.Value}': {reason}"
+        );
 
-        if (userInput.Get(_paramOnError, defVal: OnErrorSkip).Equals(OnErrorFallback, StringComparison.OrdinalIgnoreCase))
+        if (
+            userInput
+                .Get(_paramOnError, defVal: OnErrorSkip)
+                .Equals(OnErrorFallback, StringComparison.OrdinalIgnoreCase)
+        )
         {
             return ApplyGlobalPostFilter(content, userInput);
         }
 
-        throw new SwarmReadableErrorException($"MagicPrompt: LLM request failed for tag #{tag.Index}, skipping this generation. {reason}");
+        throw new SwarmReadableErrorException(
+            $"MagicPrompt: LLM request failed for tag #{tag.Index}, skipping this generation. {reason}"
+        );
     }
 
-    private static string MakeLlmRequest(string prompt, T2IParamInput userInput, string instructions, string modelId, string thinking,
-        bool includeDecisionSource, JObject settingsResponse, out JObject fetched)
+    private static string MakeLlmRequest(
+        string prompt,
+        T2IParamInput userInput,
+        string instructions,
+        string modelId,
+        string thinking,
+        bool includeDecisionSource,
+        JObject settingsResponse,
+        out JObject fetched
+    )
     {
         var request = new JObject
         {
-            ["messageContent"] = new JObject
-            {
-                ["text"] = prompt,
-                ["instructions"] = instructions
-            },
+            ["messageContent"] = new JObject { ["text"] = prompt, ["instructions"] = instructions },
             ["modelId"] = modelId,
             ["messageType"] = "Text",
             ["action"] = "prompt",
             ["session_id"] = userInput.SourceSession?.ID ?? string.Empty,
-            ["thinking"] = thinking
+            ["thinking"] = thinking,
         };
 
-        fetched = LLMAPICalls.MagicPromptPhoneHomeForGeneration(request, userInput.SourceSession, userInput.InterruptToken, includeDecisionSource, settingsResponse)
+        fetched = LLMAPICalls
+            .MagicPromptPhoneHomeForGeneration(
+                request,
+                userInput.SourceSession,
+                userInput.InterruptToken,
+                includeDecisionSource,
+                settingsResponse
+            )
             .GetAwaiter()
             .GetResult();
 
@@ -351,7 +541,11 @@ public class PromptHandler
         if (success == null || !success.Value<bool>())
         {
             var error = fetched?["error"]?.ToString();
-            throw new SwarmReadableErrorException(string.IsNullOrWhiteSpace(error) ? "LLM backend returned an unspecified error" : error);
+            throw new SwarmReadableErrorException(
+                string.IsNullOrWhiteSpace(error)
+                    ? "LLM backend returned an unspecified error"
+                    : error
+            );
         }
 
         var llmResponse = fetched?["response"]?.ToString();
@@ -388,22 +582,30 @@ public class PromptHandler
         var session = userInput.SourceSession;
         if (session == null)
         {
-            Logs.Warning("MagicPromptExtension.PromptHandler: cannot resolve 'random' model without a session; using default model.");
+            Logs.Warning(
+                "MagicPromptExtension.PromptHandler: cannot resolve 'random' model without a session; using default model."
+            );
             return null;
         }
 
-        var ids = ModelListProvider.GetModelList(session)
+        var ids = ModelListProvider
+            .GetModelList(session)
             .Select(entry =>
             {
                 int sep = entry.IndexOf("///", StringComparison.Ordinal);
                 return sep >= 0 ? entry[..sep] : entry;
             })
-            .Where(id => !string.IsNullOrWhiteSpace(id) && !id.Equals("loading", StringComparison.OrdinalIgnoreCase))
+            .Where(id =>
+                !string.IsNullOrWhiteSpace(id)
+                && !id.Equals("loading", StringComparison.OrdinalIgnoreCase)
+            )
             .ToList();
 
         if (ids.Count == 0)
         {
-            Logs.Warning("MagicPromptExtension.PromptHandler: 'random' model requested but no non-blocked models are available; using default model.");
+            Logs.Warning(
+                "MagicPromptExtension.PromptHandler: 'random' model requested but no non-blocked models are available; using default model."
+            );
             return null;
         }
 
@@ -436,7 +638,9 @@ public class PromptHandler
     {
         if (PromptTagSyntax.MpresponseRegex.IsMatch(prompt))
         {
-            Logs.Warning("MagicPromptExtension.PromptHandler: <mpresponse> found but no mpprompt tags exist");
+            Logs.Warning(
+                "MagicPromptExtension.PromptHandler: <mpresponse> found but no mpprompt tags exist"
+            );
             return PromptTagSyntax.StripResponseReferences(prompt);
         }
         return prompt;
@@ -445,22 +649,46 @@ public class PromptHandler
     private string ApplyGlobalPostFilter(string text, T2IParamInput userInput)
     {
         string postFilter = userInput.Get(_paramPostFilter, defVal: string.Empty);
-        if (string.IsNullOrEmpty(postFilter)) return text;
-        return PromptPostFilter.Apply(text, postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        if (string.IsNullOrEmpty(postFilter))
+        {
+            return text;
+        }
+
+        return PromptPostFilter.Apply(
+            text,
+            postFilter.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        );
     }
 
-    private string ApplyPostFilter(string response, T2IParamInput userInput, string inlinePostFilter) =>
-        PromptPostFilter.ApplyInline(ApplyGlobalPostFilter(response, userInput), inlinePostFilter).Trim();
+    private string ApplyPostFilter(
+        string response,
+        T2IParamInput userInput,
+        string inlinePostFilter
+    ) =>
+        PromptPostFilter
+            .ApplyInline(ApplyGlobalPostFilter(response, userInput), inlinePostFilter)
+            .Trim();
 
-    private static void FinalizePrompt(string prompt, T2IParamInput userInput, bool stripOriginalMarkers = true)
+    private static void FinalizePrompt(
+        string prompt,
+        T2IParamInput userInput,
+        bool stripOriginalMarkers = true
+    )
     {
         prompt = PromptTagSyntax.RestoreLiteralBrackets(prompt, userInput);
         if (userInput.TryGet(T2IParamTypes.NegativePrompt, out string negativePrompt))
         {
-            userInput.Set(T2IParamTypes.NegativePrompt, PromptTagSyntax.RestoreParsedPrompts(negativePrompt, userInput));
+            userInput.Set(
+                T2IParamTypes.NegativePrompt,
+                PromptTagSyntax.RestoreParsedPrompts(negativePrompt, userInput)
+            );
         }
         PromptTagSyntax.ClearParsingState(userInput);
-        if (stripOriginalMarkers) prompt = prompt.Replace("<mporiginal>", "");
+        if (stripOriginalMarkers)
+        {
+            prompt = prompt.Replace("<mporiginal>", "");
+        }
+
         userInput.Set(T2IParamTypes.Prompt, prompt.Trim());
     }
 }
@@ -474,7 +702,13 @@ internal static class PromptPostFilter
             return response;
         }
 
-        return Apply(response, PromptTagSyntax.QuotedFilterRegex.Matches(inlinePostFilter).Select(match => match.Value)).Trim();
+        return Apply(
+                response,
+                PromptTagSyntax
+                    .QuotedFilterRegex.Matches(inlinePostFilter)
+                    .Select(match => match.Value)
+            )
+            .Trim();
     }
 
     internal static string Apply(string response, IEnumerable<string> filters)
@@ -493,7 +727,11 @@ internal static class PromptPostFilter
                 int eq = inner.IndexOf('=');
                 if (eq > 0)
                 {
-                    response = response.Replace(inner[..eq], inner[(eq + 1)..], StringComparison.OrdinalIgnoreCase);
+                    response = response.Replace(
+                        inner[..eq],
+                        inner[(eq + 1)..],
+                        StringComparison.OrdinalIgnoreCase
+                    );
                     continue;
                 }
 

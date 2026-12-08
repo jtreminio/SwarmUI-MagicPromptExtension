@@ -8,21 +8,45 @@ namespace Hartsy.Extensions.MagicPromptExtension;
 
 public static class InstructionResolver
 {
-    public static string Resolve(T2IParamInput userInput, string instructionId, T2IRegisteredParam<string> paramInstructions, IReadOnlyDictionary<string, string> variables = null)
+    public static string Resolve(
+        T2IParamInput userInput,
+        string instructionId,
+        T2IRegisteredParam<string> paramInstructions,
+        IReadOnlyDictionary<string, string> variables = null
+    )
     {
-        return Resolve(GetInstructionsObject(), userInput, instructionId, paramInstructions, variables);
+        return Resolve(
+            GetInstructionsObject(),
+            userInput,
+            instructionId,
+            paramInstructions,
+            variables
+        );
     }
 
-    internal static string Resolve(JToken instructionsObj, T2IParamInput userInput, string instructionId, T2IRegisteredParam<string> paramInstructions, IReadOnlyDictionary<string, string> variables)
+    internal static string Resolve(
+        JToken instructionsObj,
+        T2IParamInput userInput,
+        string instructionId,
+        T2IRegisteredParam<string> paramInstructions,
+        IReadOnlyDictionary<string, string> variables
+    )
     {
         var instructionKey = GetInstructionKey(userInput, instructionId, paramInstructions);
 
-        Logs.Debug($"MagicPromptExtension.InstructionResolver: instructionId='{instructionId ?? "(null)"}', using='{instructionKey}'");
+        Logs.Debug(
+            $"MagicPromptExtension.InstructionResolver: instructionId='{instructionId ?? "(null)"}', using='{instructionKey}'"
+        );
 
         return ResolveContent(instructionsObj, instructionKey, userInput, variables);
     }
 
-    internal static string ResolveContent(JToken instructionsObj, string instructionKey, T2IParamInput userInput, IReadOnlyDictionary<string, string> variables = null)
+    internal static string ResolveContent(
+        JToken instructionsObj,
+        string instructionKey,
+        T2IParamInput userInput,
+        IReadOnlyDictionary<string, string> variables = null
+    )
     {
         if (instructionsObj == null)
         {
@@ -31,10 +55,15 @@ public static class InstructionResolver
 
         if (string.IsNullOrWhiteSpace(instructionKey))
         {
-            return SubstituteVariables(GetDefaultInstruction(instructionsObj), userInput, variables);
+            return SubstituteVariables(
+                GetDefaultInstruction(instructionsObj),
+                userInput,
+                variables
+            );
         }
 
-        var content = TryGetCustomInstructionByKey(instructionsObj, instructionKey)
+        var content =
+            TryGetCustomInstructionByKey(instructionsObj, instructionKey)
             ?? TryGetCustomInstructionByTitle(instructionsObj, instructionKey)
             ?? TryGetBaseInstruction(instructionsObj, instructionKey)
             ?? GetDefaultInstruction(instructionsObj);
@@ -45,14 +74,21 @@ public static class InstructionResolver
     /// Substitutes &lt;var:name&gt; tags in instructions with variable values from the prompt.
     /// Variables are set in the prompt using &lt;setvar[name]:value&gt; syntax.
     /// </summary>
-    public static string SubstituteVariables(string instructions, T2IParamInput userInput, IReadOnlyDictionary<string, string> variables = null)
+    public static string SubstituteVariables(
+        string instructions,
+        T2IParamInput userInput,
+        IReadOnlyDictionary<string, string> variables = null
+    )
     {
         if (string.IsNullOrWhiteSpace(instructions) || !instructions.Contains("<var:"))
         {
             return instructions;
         }
 
-        if (variables == null && userInput.ExtraMeta.TryGetValue("mp_variables", out object variablesObj))
+        if (
+            variables == null
+            && userInput.ExtraMeta.TryGetValue("mp_variables", out object variablesObj)
+        )
         {
             variables = variablesObj as IReadOnlyDictionary<string, string>;
         }
@@ -62,7 +98,10 @@ public static class InstructionResolver
         }
 
         return FreneticUtilities.FreneticToolkit.StringConversionHelper.QuickSimpleTagFiller(
-            instructions, "<", ">", tag =>
+            instructions,
+            "<",
+            ">",
+            tag =>
             {
                 string prefix = tag.BeforeAndAfter(':', out string varName);
                 if (prefix.ToLowerInvariant() != "var")
@@ -72,25 +111,36 @@ public static class InstructionResolver
 
                 if (variables.TryGetValue(varName, out string value))
                 {
-                    Logs.Debug($"MagicPromptExtension.InstructionResolver: substituted <var:{varName}> ({value?.Length ?? 0} chars)");
+                    Logs.Debug(
+                        $"MagicPromptExtension.InstructionResolver: substituted <var:{varName}> ({value?.Length ?? 0} chars)"
+                    );
                     return value;
                 }
 
-                Logs.Warning($"MagicPromptExtension.InstructionResolver: variable '{varName}' not found for substitution");
+                Logs.Warning(
+                    $"MagicPromptExtension.InstructionResolver: variable '{varName}' not found for substitution"
+                );
                 return $"<var:{varName}>";
-            }, false, 0);
+            },
+            false,
+            0
+        );
     }
 
-    private static string GetInstructionKey(T2IParamInput userInput, string instructionId, T2IRegisteredParam<string> paramInstructions)
+    private static string GetInstructionKey(
+        T2IParamInput userInput,
+        string instructionId,
+        T2IRegisteredParam<string> paramInstructions
+    )
     {
-        return !string.IsNullOrWhiteSpace(instructionId) ? instructionId : userInput.Get(paramInstructions);
+        return !string.IsNullOrWhiteSpace(instructionId)
+            ? instructionId
+            : userInput.Get(paramInstructions);
     }
 
     private static JToken GetInstructionsObject()
     {
-        var sessionSettings = SessionSettings.GetMagicPromptSettings()
-            .GetAwaiter()
-            .GetResult();
+        var sessionSettings = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
 
         if (sessionSettings?["success"]?.Value<bool>() != true)
         {
@@ -102,7 +152,9 @@ public static class InstructionResolver
 
     private static string GetDefaultInstruction(JToken instructionsObj)
     {
-        Logs.Debug("MagicPromptExtension.InstructionResolver: using default \"prompt\" instruction");
+        Logs.Debug(
+            "MagicPromptExtension.InstructionResolver: using default \"prompt\" instruction"
+        );
         return instructionsObj["prompt"]?.ToString();
     }
 
@@ -115,11 +167,16 @@ public static class InstructionResolver
         }
 
         var title = instructionsObj["custom"]?[key]?["title"]?.ToString();
-        Logs.Debug($"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by key)");
+        Logs.Debug(
+            $"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by key)"
+        );
         return customContent;
     }
 
-    private static string TryGetCustomInstructionByTitle(JToken instructionsObj, string titleToMatch)
+    private static string TryGetCustomInstructionByTitle(
+        JToken instructionsObj,
+        string titleToMatch
+    )
     {
         if (instructionsObj["custom"] is not JObject customObj)
         {
@@ -145,7 +202,9 @@ public static class InstructionResolver
                 continue;
             }
 
-            Logs.Debug($"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by title)");
+            Logs.Debug(
+                $"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by title)"
+            );
             return content;
         }
 

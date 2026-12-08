@@ -88,7 +88,8 @@ public static class ModelListProvider
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var settingsResponse = WebAPI.SessionSettings.GetMagicPromptSettings()
+            var settingsResponse = WebAPI
+                .SessionSettings.GetMagicPromptSettings()
                 .GetAwaiter()
                 .GetResult();
             if (settingsResponse?["success"]?.Value<bool>() != true)
@@ -131,10 +132,16 @@ public static class ModelListProvider
 
     public static List<string> GetDecisionQuestions(Session session)
     {
-        JObject settings = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"] as JObject;
+        JObject settings =
+            SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"]
+            as JObject;
         JArray questions = settings?["decisions"]?["questions"] as JArray ?? [];
-        List<string> options = [questions.Any(row => (bool?)row["selected"] == true)
-            ? "///Settings defaults" : "///Settings defaults (none selected)"];
+        List<string> options =
+        [
+            questions.Any(row => (bool?)row["selected"] == true)
+                ? "///Settings defaults"
+                : "///Settings defaults (none selected)",
+        ];
         options.AddRange(questions.Select(row => $"{row["id"]}///{row["title"]}"));
         return options;
     }
@@ -147,9 +154,14 @@ public static class ModelListProvider
         {
             models = _cachedDecisionModels;
         }
-        if (models == null) return [DecisionSettingsDefault];
+        if (models == null)
+        {
+            return [DecisionSettingsDefault];
+        }
 
-        JObject settings = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"] as JObject;
+        JObject settings =
+            SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"]
+            as JObject;
         return FormatDecisionModelOptions(settings?["decisions"], models);
     }
 
@@ -164,12 +176,21 @@ public static class ModelListProvider
     internal static List<string> FormatDecisionModelOptions(JToken settings, JArray models)
     {
         List<string> options = [DecisionSettingsDefault];
-        HashSet<string> blocked = new((settings?["blockedModels"] as JArray ?? []).Values<string>(), StringComparer.OrdinalIgnoreCase);
-        HashSet<string> favorites = new((settings?["favoritedModels"] as JArray ?? []).Values<string>(), StringComparer.OrdinalIgnoreCase);
-        var orderedModels = models.OfType<JObject>()
+        HashSet<string> blocked = new(
+            (settings?["blockedModels"] as JArray ?? []).Values<string>(),
+            StringComparer.OrdinalIgnoreCase
+        );
+        HashSet<string> favorites = new(
+            (settings?["favoritedModels"] as JArray ?? []).Values<string>(),
+            StringComparer.OrdinalIgnoreCase
+        );
+        var orderedModels = models
+            .OfType<JObject>()
             .Where(row => !blocked.Contains((string)row["model"]))
             .OrderByDescending(row => favorites.Contains((string)row["model"]))
-            .ThenByDescending(row => long.TryParse(row["created"]?.ToString(), out long created) ? created : 0);
+            .ThenByDescending(row =>
+                long.TryParse(row["created"]?.ToString(), out long created) ? created : 0
+            );
 
         foreach (JObject row in orderedModels)
         {
@@ -210,11 +231,23 @@ public static class ModelListProvider
                 }
             }
 
-            if (titles.Count == 0) return defaultResponse;
-            var savedOrder = (settings?["instructionOrder"] as JArray)?.OfType<JValue>()
-                .Where(value => value.Type == JTokenType.String).Select(value => value.ToString()) ?? [];
-            return savedOrder.Concat(titles.Keys).Distinct().Where(titles.ContainsKey)
-                .Select(id => $"{id}///{titles[id]}").ToList();
+            if (titles.Count == 0)
+            {
+                return defaultResponse;
+            }
+
+            var savedOrder =
+                (settings?["instructionOrder"] as JArray)
+                    ?.OfType<JValue>()
+                    .Where(value => value.Type == JTokenType.String)
+                    .Select(value => value.ToString())
+                ?? [];
+            return savedOrder
+                .Concat(titles.Keys)
+                .Distinct()
+                .Where(titles.ContainsKey)
+                .Select(id => $"{id}///{titles[id]}")
+                .ToList();
         }
         catch
         {

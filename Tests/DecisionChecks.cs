@@ -8,56 +8,138 @@ internal static class DecisionChecks
     private const string RemoteEndpoint = "https://openrouter.ai/api/v1/chat/completions";
 
     private static DecisionEvaluator.Selection Select(JObject settings, string id = "") =>
-        DecisionEvaluator.ResolveSelection(DecisionEvaluator.NormalizeSettings(settings["decisions"]), id, RemoteEndpoint);
+        DecisionEvaluator.ResolveSelection(
+            DecisionEvaluator.NormalizeSettings(settings["decisions"]),
+            id,
+            RemoteEndpoint
+        );
+
     internal static async Task Run()
     {
         OpenRouterDecisionChecks.Run();
-        JObject settings = JObject.Parse("""
+        JObject settings = JObject.Parse(
+            """
             {"decisions":{"model":"typesafe/test","questions":[
               {"id":"refusal","question":"Did the model refuse?","type":"noul","options":[],"selected":true},
               {"id":"rating","question":"How useful was the prompt?","type":"score","options":["Poor","Fair","Good"],"selected":true},
               {"id":"unused","question":"Unused?","type":"noul","options":[],"selected":false}]}}
-            """);
+            """
+        );
         const string providerJson = """
             {"id":"gen-123","model":"actual-model","usage":{"prompt_tokens":3},"choices":[{"message":{"content":"AI: original response"}}]}
             """;
         JObject source = new() { ["response"] = "original response" };
-        DecisionEvaluator.CaptureSource(source, providerJson, "http://127.0.0.1:1234", "openaiapi", "test-model", 123);
-        if (source["decision_source"] != null) throw new Exception("Capture treated a loopback provider as remote.");
-        DecisionEvaluator.CaptureSource(source, providerJson, "https://openrouter.ai/api/v1/chat/completions", "openrouter", "test-model", 123);
+        DecisionEvaluator.CaptureSource(
+            source,
+            providerJson,
+            "http://127.0.0.1:1234",
+            "openaiapi",
+            "test-model",
+            123
+        );
+        if (source["decision_source"] != null)
+        {
+            throw new Exception("Capture treated a loopback provider as remote.");
+        }
+
+        DecisionEvaluator.CaptureSource(
+            source,
+            providerJson,
+            "https://openrouter.ai/api/v1/chat/completions",
+            "openrouter",
+            "test-model",
+            123
+        );
         await CheckCancellation(source, Select(settings));
         await DecisionCacheChecks.Run();
         await CheckSkipRules(source);
         List<JObject> requests = [];
         List<JObject> records = [];
         List<CancellationToken> requestDeadlines = [];
-        Task Evaluate(bool enabled) => DecisionEvaluator.EvaluateAsync(source, enabled ? Select(settings) : null, 2, async (request, deadline) =>
-        {
-            requests.Add(request);
-            requestDeadlines.Add(deadline);
-            await Task.Yield();
-            if (requests.Count == 2) throw new InvalidOperationException("scorer unavailable");
-            return JObject.Parse("""{"answer":false,"probabilities":{"true":0.05,"false":0.95},"evaluator_model":"Jev Q8_0","metrics":{"generated_tokens":0}}""");
-        }, records.Add, CancellationToken.None);
+        Task Evaluate(bool enabled) =>
+            DecisionEvaluator.EvaluateAsync(
+                source,
+                enabled ? Select(settings) : null,
+                2,
+                async (request, deadline) =>
+                {
+                    requests.Add(request);
+                    requestDeadlines.Add(deadline);
+                    await Task.Yield();
+                    if (requests.Count == 2)
+                    {
+                        throw new InvalidOperationException("scorer unavailable");
+                    }
+
+                    return JObject.Parse(
+                        """{"answer":false,"probabilities":{"true":0.05,"false":0.95},"evaluator_model":"Jev Q8_0","metrics":{"generated_tokens":0}}"""
+                    );
+                },
+                records.Add,
+                CancellationToken.None
+            );
 
         await Evaluate(false);
-        if (requests.Count != 0 || records.Count != 0) throw new Exception("Disabled decisions made a request.");
+        if (requests.Count != 0 || records.Count != 0)
+        {
+            throw new Exception("Disabled decisions made a request.");
+        }
+
         source["decision_source"]["remote"] = false;
         await Evaluate(true);
-        if (requests.Count != 0 || records.Count != 0) throw new Exception("Local generation entered decision inference.");
+        if (requests.Count != 0 || records.Count != 0)
+        {
+            throw new Exception("Local generation entered decision inference.");
+        }
+
         source["decision_source"]["remote"] = true;
         await Evaluate(true);
-        if (requests.Count != 2 || records.Count != 2 || requests.Any(request => (string)request["evidence"] != "AI: original response"))
-            throw new Exception("Each selected decision must get the same original response exactly once.");
-        if (requestDeadlines[0] == requestDeadlines[1]) throw new Exception("Each decision needs its own timeout.");
-        if ((string)requests[1]["options"][0] != "Poor" || (string)requests[1]["options"][2] != "Good")
+        if (
+            requests.Count != 2
+            || records.Count != 2
+            || requests.Any(request => (string)request["evidence"] != "AI: original response")
+        )
+        {
+            throw new Exception(
+                "Each selected decision must get the same original response exactly once."
+            );
+        }
+
+        if (requestDeadlines[0] == requestDeadlines[1])
+        {
+            throw new Exception("Each decision needs its own timeout.");
+        }
+
+        if (
+            (string)requests[1]["options"][0] != "Poor"
+            || (string)requests[1]["options"][2] != "Good"
+        )
+        {
             throw new Exception("Rating options changed order.");
-        if ((string)records[0]["status"] != "ok" || (bool)records[0]["answer"] || (int)records[0]["metrics"]["generated_tokens"] != 0
-            || (string)records[1]["status"] != "error" || records[1]["answer"] != null)
-            throw new Exception("Negative decisions, zero tokens, and failures must remain distinguishable.");
-        if ((string)records[0]["source"]["provider_request_id"] != "gen-123" || records[0]["decision_version"] == null
-            || (string)records[0]["request_id"] != (string)records[1]["request_id"])
+        }
+
+        if (
+            (string)records[0]["status"] != "ok"
+            || (bool)records[0]["answer"]
+            || (int)records[0]["metrics"]["generated_tokens"] != 0
+            || (string)records[1]["status"] != "error"
+            || records[1]["answer"] != null
+        )
+        {
+            throw new Exception(
+                "Negative decisions, zero tokens, and failures must remain distinguishable."
+            );
+        }
+
+        if (
+            (string)records[0]["source"]["provider_request_id"] != "gen-123"
+            || records[0]["decision_version"] == null
+            || (string)records[0]["request_id"] != (string)records[1]["request_id"]
+        )
+        {
             throw new Exception("Decision records lack source provenance or versioning.");
+        }
+
         var originalVersion = (string)records[0]["decision_version"];
         JObject duplicate = (JObject)settings["decisions"].DeepClone();
         duplicate["questions"][0]["title"] = " Compare ";
@@ -71,58 +153,153 @@ internal static class DecisionChecks
         settings["decisions"]["questions"][0]["title"] = "Refusal rate";
         settings["decisions"]["questions"][0]["selected"] = false;
         List<JObject> workflowRows = [];
-        await DecisionEvaluator.EvaluateAsync(source, Select(settings, "refusal"), 2, (_, _) => Task.FromResult(JObject.Parse("""
-            {"answer":true,"probabilities":[0.05,0.95],"evaluator_model":"Jev Q8_0"}
-            """)), workflowRows.Add, CancellationToken.None);
-        if (workflowRows.Count != 1 || (string)workflowRows[0]["decision"]["title"] != "Refusal rate"
-            || (string)workflowRows[0]["decision_version"] != originalVersion)
-            throw new Exception("A workflow must run only its selected question. Renaming it must preserve the version.");
+        await DecisionEvaluator.EvaluateAsync(
+            source,
+            Select(settings, "refusal"),
+            2,
+            (_, _) =>
+                Task.FromResult(
+                    JObject.Parse(
+                        """
+                        {"answer":true,"probabilities":[0.05,0.95],"evaluator_model":"Jev Q8_0"}
+                        """
+                    )
+                ),
+            workflowRows.Add,
+            CancellationToken.None
+        );
+        if (
+            workflowRows.Count != 1
+            || (string)workflowRows[0]["decision"]["title"] != "Refusal rate"
+            || (string)workflowRows[0]["decision_version"] != originalVersion
+        )
+        {
+            throw new Exception(
+                "A workflow must run only its selected question. Renaming it must preserve the version."
+            );
+        }
+
         var image = new SwarmUI.Text2Image.T2IParamInput(null);
         DecisionEvaluator.AddMetadata(image, workflowRows);
         if ((bool)image.BuildExtraDataJObject()["mp_decisions"][0]["answer"] != true)
+        {
             throw new Exception("Checked image metadata lost its decision.");
+        }
     }
 
-    private static async Task CheckCancellation(JObject source, DecisionEvaluator.Selection selection)
+    private static async Task CheckCancellation(
+        JObject source,
+        DecisionEvaluator.Selection selection
+    )
     {
         using CancellationTokenSource interrupt = new();
         List<JObject> recorded = [];
         int calls = 0;
-        JObject result = await DecisionEvaluator.EvaluateAsync(source, selection, 0, (_, token) =>
+        JObject result = await DecisionEvaluator.EvaluateAsync(
+            source,
+            selection,
+            0,
+            (_, token) =>
+            {
+                calls++;
+                interrupt.Cancel();
+                token.ThrowIfCancellationRequested();
+                throw new Exception("Expected the evaluator token to be cancelled.");
+            },
+            recorded.Add,
+            interrupt.Token
+        );
+        if (
+            result != null
+            || calls != 1
+            || recorded.Count != 1
+            || (string)recorded[0]["status"] != "cancelled"
+        )
         {
-            calls++;
-            interrupt.Cancel();
-            token.ThrowIfCancellationRequested();
-            throw new Exception("Expected the evaluator token to be cancelled.");
-        }, recorded.Add, interrupt.Token);
-        if (result != null || calls != 1 || recorded.Count != 1 || (string)recorded[0]["status"] != "cancelled")
-            throw new Exception("Cancelling an in-flight check must record only that check and distinguish it from evaluator errors.");
+            throw new Exception(
+                "Cancelling an in-flight check must record only that check and distinguish it from evaluator errors."
+            );
+        }
 
         recorded.Clear();
-        await DecisionEvaluator.EvaluateAsync(source, selection, 0, (_, _) =>
-            throw new Exception("A pre-cancelled generation must not start a check."), recorded.Add, interrupt.Token);
-        if (recorded.Count != 0) throw new Exception("A pre-cancelled generation must not create decision records.");
+        await DecisionEvaluator.EvaluateAsync(
+            source,
+            selection,
+            0,
+            (_, _) => throw new Exception("A pre-cancelled generation must not start a check."),
+            recorded.Add,
+            interrupt.Token
+        );
+        if (recorded.Count != 0)
+        {
+            throw new Exception("A pre-cancelled generation must not create decision records.");
+        }
     }
 
     private static async Task CheckSkipRules(JObject source)
     {
-        async Task Check(string type, JToken answer, string rule, bool shouldSkip, bool evaluatorFailed = false)
+        async Task Check(
+            string type,
+            JToken answer,
+            string rule,
+            bool shouldSkip,
+            bool evaluatorFailed = false
+        )
         {
             var question = new JObject
             {
-                ["id"] = "test", ["title"] = "Test decision", ["question"] = "Test question?", ["type"] = type, ["selected"] = true,
-                ["options"] = type == "noul" ? new JArray() : new JArray("Declined", "Partial", "Accepted"), ["skipIf"] = rule
+                ["id"] = "test",
+                ["title"] = "Test decision",
+                ["question"] = "Test question?",
+                ["type"] = type,
+                ["selected"] = true,
+                ["options"] =
+                    type == "noul" ? new JArray() : new JArray("Declined", "Partial", "Accepted"),
+                ["skipIf"] = rule,
             };
-            var settings = new JObject { ["decisions"] = new JObject { ["model"] = "typesafe/test", ["questions"] = new JArray(question) } };
+            var settings = new JObject
+            {
+                ["decisions"] = new JObject
+                {
+                    ["model"] = "typesafe/test",
+                    ["questions"] = new JArray(question),
+                },
+            };
             List<JObject> logged = [];
-            JObject match = await DecisionEvaluator.EvaluateAsync(source, Select(settings, "test"), 0, (_, _) => evaluatorFailed
-                ? Task.FromException<JObject>(new InvalidOperationException("offline"))
-                : Task.FromResult(new JObject { ["answer"] = answer, ["evaluator_model"] = "Jev" }),
-                logged.Add, CancellationToken.None);
-            if (logged.Count != 1 || (match != null) != shouldSkip || ((bool?)logged[0]["generation_skipped"] == true) != shouldSkip)
+            JObject match = await DecisionEvaluator.EvaluateAsync(
+                source,
+                Select(settings, "test"),
+                0,
+                (_, _) =>
+                    evaluatorFailed
+                        ? Task.FromException<JObject>(new InvalidOperationException("offline"))
+                        : Task.FromResult(
+                            new JObject { ["answer"] = answer, ["evaluator_model"] = "Jev" }
+                        ),
+                logged.Add,
+                CancellationToken.None
+            );
+            if (
+                logged.Count != 1
+                || (match != null) != shouldSkip
+                || ((bool?)logged[0]["generation_skipped"] == true) != shouldSkip
+            )
+            {
                 throw new Exception($"Unexpected skip result for {type}, {answer}, '{rule}'.");
-            if (shouldSkip && ((string)logged[0]["status"] != "ok" || (string)logged[0]["decision"]["id"] != "test"))
-                throw new Exception("A matching decision must remain a successful, attributed observation.");
+            }
+
+            if (
+                shouldSkip
+                && (
+                    (string)logged[0]["status"] != "ok"
+                    || (string)logged[0]["decision"]["id"] != "test"
+                )
+            )
+            {
+                throw new Exception(
+                    "A matching decision must remain a successful, attributed observation."
+                );
+            }
         }
 
         await Check("noul", true, " YES ", true);
@@ -137,40 +314,86 @@ internal static class DecisionChecks
         await Check("choice", "Unknown", "Unknown", false);
         await Check("score", 1, "1", false);
 
-        JObject scoped = JObject.Parse("""
+        JObject scoped = JObject.Parse(
+            """
             {"instructions":{"prompt":"Default","skipIf":{"prompt":"yes"}},"decisions":{"model":"typesafe/test","questions":[
               {"id":"first","title":"No rule","question":"Did it refuse?","type":"noul","options":[],"selected":true},
               {"id":"second","title":"Skip on yes","question":"Did it mention a refusal?","type":"noul","options":[],"selected":true,"skipIf":"yes"},
               {"id":"third","title":"Rating","question":"How good was it?","type":"score","options":["Poor","Good"],"selected":true,"skipIf":"1"}]}}
-            """);
-        if (Select(scoped, "first").HasSkipRules || Select(scoped, "third").HasSkipRules
-            || !Select(scoped, "second").HasSkipRules || !Select(scoped).HasSkipRules)
-            throw new Exception("Only armed questions in the current selection may require a separate cache entry per seed.");
+            """
+        );
+        if (
+            Select(scoped, "first").HasSkipRules
+            || Select(scoped, "third").HasSkipRules
+            || !Select(scoped, "second").HasSkipRules
+            || !Select(scoped).HasSkipRules
+        )
+        {
+            throw new Exception(
+                "Only armed questions in the current selection may require a separate cache entry per seed."
+            );
+        }
+
         JToken config = DecisionEvaluator.NormalizeSettings(scoped["decisions"]);
-        if (DecisionEvaluator.ResolveSelection(config, "second", "http://[::1]:1234/v1/chat/completions") != null)
+        if (
+            DecisionEvaluator.ResolveSelection(
+                config,
+                "second",
+                "http://[::1]:1234/v1/chat/completions"
+            ) != null
+        )
+        {
             throw new Exception("A loopback provider must not enable remote decision caching.");
+        }
+
         try
         {
             Select(scoped, "deleted-question");
             throw new Exception("A deleted question must require reselection.");
         }
-        catch (SwarmReadableErrorException ex) when (ex.Message.Contains("saved decision question is unavailable"))
+        catch (SwarmReadableErrorException ex)
+            when (ex.Message.Contains("saved decision question is unavailable")) { }
+        foreach (JToken row in config["questions"])
         {
+            row["selected"] = false;
         }
-        foreach (JToken row in config["questions"]) row["selected"] = false;
+
         if (DecisionEvaluator.ResolveSelection(config, "", RemoteEndpoint).Questions.Length != 0)
+        {
             throw new Exception("An empty Settings defaults selection must remain empty.");
+        }
+
         List<JObject> decisions = [];
-        Task<JObject> CheckScope(string selected) => DecisionEvaluator.EvaluateAsync(source, Select(scoped, selected), 0,
-            (_, _) => Task.FromResult(new JObject { ["answer"] = true, ["evaluator_model"] = "Jev" }), decisions.Add, CancellationToken.None);
+        Task<JObject> CheckScope(string selected) =>
+            DecisionEvaluator.EvaluateAsync(
+                source,
+                Select(scoped, selected),
+                0,
+                (_, _) =>
+                    Task.FromResult(new JObject { ["answer"] = true, ["evaluator_model"] = "Jev" }),
+                decisions.Add,
+                CancellationToken.None
+            );
         if (await CheckScope("first") != null || decisions.Count != 1)
-            throw new Exception("A different question or a legacy instruction rule must not skip this response.");
+        {
+            throw new Exception(
+                "A different question or a legacy instruction rule must not skip this response."
+            );
+        }
+
         string version = (string)decisions[0]["decision_version"];
         decisions.Clear();
         if ((string)(await CheckScope(""))?["decision"]?["id"] != "second" || decisions.Count != 2)
-            throw new Exception("Settings defaults must use each question's own rule and stop on the first match.");
+        {
+            throw new Exception(
+                "Settings defaults must use each question's own rule and stop on the first match."
+            );
+        }
+
         scoped["decisions"]["questions"][0]["skipIf"] = "yes";
         if ((string)(await CheckScope("first"))?["decision_version"] != version)
+        {
             throw new Exception("Changing Skip If must not split the question's history.");
+        }
     }
 }

@@ -24,14 +24,21 @@ internal sealed class PromptTagOptions
         int start = 0;
         for (int i = 0; i < header.Length; i++)
         {
-            if (header[i] == '\\' && i + 1 < header.Length && (header[i + 1] is '<' or '>' || quoted && header[i + 1] is '"' or '\\'))
+            if (
+                header[i] == '\\'
+                && i + 1 < header.Length
+                && (header[i + 1] is '<' or '>' || quoted && header[i + 1] is '"' or '\\')
+            )
             {
                 i++;
             }
             else if (!quoted && header[i] == '<')
             {
                 int tagEnd = indexNestedTags
-                    ? (nestedEnds ??= PromptTagSyntax.IndexNestedTagEnds(header)).GetValueOrDefault(i, -1)
+                    ? (nestedEnds ??= PromptTagSyntax.IndexNestedTagEnds(header)).GetValueOrDefault(
+                        i,
+                        -1
+                    )
                     : PromptTagSyntax.FindNestedTagEnd(header, i);
                 if (tagEnd >= 0)
                 {
@@ -42,8 +49,15 @@ internal sealed class PromptTagOptions
             {
                 quoted = !quoted;
             }
-            else if (!quoted && (header[i] == ';' || parts.Count > 0 && header[i] == ','
-                && Regex.IsMatch(header[(i + 1)..], @"^\s*[A-Za-z_][A-Za-z0-9_.-]*\s*=")))
+            else if (
+                !quoted
+                && (
+                    header[i] == ';'
+                    || parts.Count > 0
+                        && header[i] == ','
+                        && Regex.IsMatch(header[(i + 1)..], @"^\s*[A-Za-z_][A-Za-z0-9_.-]*\s*=")
+                )
+            )
             {
                 parts.Add(header[start..i]);
                 start = i + 1;
@@ -78,7 +92,9 @@ internal sealed class PromptTagOptions
             }
             else if (value.Length == 0)
             {
-                throw Invalid($"Use name=\"\" for an empty value, or quote the entire value for '{name}'.");
+                throw Invalid(
+                    $"Use name=\"\" for an empty value, or quote the entire value for '{name}'."
+                );
             }
             if (!options.Variables.TryAdd(name, value))
             {
@@ -98,7 +114,11 @@ internal sealed class PromptTagOptions
             string part = item.Value.Trim();
             if (part.StartsWith('"'))
             {
-                if (options.InlineFilter != null) throw Invalid("Specify the inline post-filter list once.");
+                if (options.InlineFilter != null)
+                {
+                    throw Invalid("Specify the inline post-filter list once.");
+                }
+
                 options.InlineFilter = part;
                 continue;
             }
@@ -106,32 +126,58 @@ internal sealed class PromptTagOptions
             string name = part[..equals].Trim().ToLowerInvariant();
             string value = part[(equals + 1)..].Trim();
             if (name is "model" or "group" && value.StartsWith('"'))
+            {
                 value = Regex.Replace(value[1..^1], @"\\([""\\])", "$1");
+            }
+
             switch (name)
             {
                 case "model":
-                    if (options.Model != null) throw Invalid("Duplicate model option.");
-                    if (string.IsNullOrWhiteSpace(value)) throw Invalid("Supply a model ID or random.");
+                    if (options.Model != null)
+                    {
+                        throw Invalid("Duplicate model option.");
+                    }
+
+                    if (string.IsNullOrWhiteSpace(value))
+                    {
+                        throw Invalid("Supply a model ID or random.");
+                    }
+
                     options.Model = value;
                     break;
                 case "group":
-                    if (options.Group != null || value.Length == 0) throw Invalid("Supply one nonempty group name.");
+                    if (options.Group != null || value.Length == 0)
+                    {
+                        throw Invalid("Supply one nonempty group name.");
+                    }
+
                     options.Group = value;
                     break;
                 case "print":
-                    if (hasPrint || !bool.TryParse(value, out options.Print)) throw Invalid("Specify print once, as true or false.");
+                    if (hasPrint || !bool.TryParse(value, out options.Print))
+                    {
+                        throw Invalid("Specify print once, as true or false.");
+                    }
+
                     hasPrint = true;
                     break;
                 case "decision":
-                    if (options.Decision.HasValue || !bool.TryParse(value, out bool decision)) throw Invalid("Specify decision once, as true or false.");
+                    if (options.Decision.HasValue || !bool.TryParse(value, out bool decision))
+                    {
+                        throw Invalid("Specify decision once, as true or false.");
+                    }
+
                     options.Decision = decision;
                     break;
                 default:
-                    throw Invalid($"Unknown pipe option '{name}'. Use model, print, group, or decision.");
+                    throw Invalid(
+                        $"Unknown pipe option '{name}'. Use model, print, group, or decision."
+                    );
             }
         }
         return options;
     }
 
-    private static SwarmReadableErrorException Invalid(string reason) => new($"MagicPrompt: invalid tag options. {reason}");
+    private static SwarmReadableErrorException Invalid(string reason) =>
+        new($"MagicPrompt: invalid tag options. {reason}");
 }
