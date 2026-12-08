@@ -16,6 +16,10 @@ internal static class PromptTagSyntax
     private const string MppromptHeader = @"<mpprompt(?:\[((?:[^""\[\]]|""(?:\\.|[^""\\])*""|(?<optionBracket>\[)|(?<-optionBracket>\]))*(?(optionBracket)(?!)))\])?(?:\|" + PipeItem + "(?:;" + PipeItem + @")*)?:";
     internal static readonly Regex MppromptHeaderRegex = new(MppromptHeader, RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Group 1 = optional encoded inline filter, Group 2 = optional user-facing inline filters,
+    // Both <mpresponse:N> and <mpresponse[N]> capture the original zero-based index.
+    internal static readonly Regex MpresponseRegex = new(@"<mpresponse(?:\[([^\]]+)\])?(?:\|\s*((?:""[^""]+""\s*)(?:,\s*""[^""]+""\s*)*))?:(?<index>\d+)>|<mpresponse\[(?<index>\d+)\]>", RegexOptions.Compiled);
+
     // Capture the prefix for either grammar when locating children inside another tag.
     private const string TagName = @"[a-zA-Z][a-zA-Z0-9_-]*";
     private const string SwarmHeader = "<" + TagName + @"(?:\[(?:[^\[\]]|(?<bracket>\[)|(?<-bracket>\]))*(?(bracket)(?!))\])?(?::|(?=>))";
