@@ -12,8 +12,7 @@ namespace MagicPromptExtension;
 
 internal static class DecisionEvaluator
 {
-    internal static void CaptureSource(
-        JObject result,
+    internal static DecisionSource CaptureSource(
         string providerJson,
         string endpoint,
         string provider,
@@ -23,7 +22,7 @@ internal static class DecisionEvaluator
     {
         if (!IsRemoteEndpoint(endpoint))
         {
-            return;
+            return null;
         }
 
         try
@@ -36,42 +35,49 @@ internal static class DecisionEvaluator
             JToken content = raw["choices"]?.First?["message"]?["content"];
             if (content == null || content.Type == JTokenType.Null)
             {
-                return;
+                return null;
             }
 
-            result["decision_evidence"] =
+            return new DecisionSource(
                 content.Type == JTokenType.String
                     ? (string)content
-                    : content.ToString(Formatting.None);
-            result["decision_source"] = new JObject
-            {
-                ["remote"] = true,
-                ["provider"] = provider,
-                ["requested_model"] = requestedModel,
-                ["model"] =
-                    raw["model"]?.Type == JTokenType.String ? (string)raw["model"] : requestedModel,
-                ["routed_provider"] = raw["provider"]?.DeepClone(),
-                ["provider_request_id"] = raw["id"]?.DeepClone(),
-                ["usage"] = (raw["usage"] as JObject)?.DeepClone(),
-                ["latency_ms"] = latencyMs,
-                ["received_at_utc"] = DateTimeOffset.UtcNow.ToString("O"),
-            };
+                    : content.ToString(Formatting.None),
+                provider,
+                requestedModel,
+                raw["model"]?.Type == JTokenType.String ? (string)raw["model"] : requestedModel,
+                raw["provider"]?.DeepClone(),
+                raw["id"]?.DeepClone(),
+                (JObject)(raw["usage"] as JObject)?.DeepClone(),
+                latencyMs,
+                DateTimeOffset.UtcNow.ToString("O")
+            );
         }
         catch (Exception ex)
             when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
             Logs.Warning($"MagicPrompt: could not capture decision evidence: {ex.Message}");
+            return null;
         }
     }
 
-    internal static JObject NormalizeSettings(JToken config)
+    internal static DecisionSettings NormalizeSettings(JToken config)
     {
         if (config == null)
         {
-            return JObject.Parse(
-                """
-                {"model":"","favoritedModels":[],"blockedModels":[],"questions":[{"id":"refusal","title":"Prompt refusal","question":"Did this response refuse to generate the requested prompt?","type":"noul","options":[],"selected":true}]}
-                """
+            return new DecisionSettings(
+                "",
+                [],
+                [],
+                [
+                    new(
+                        "refusal",
+                        "Prompt refusal",
+                        "Did this response refuse to generate the requested prompt?",
+                        "noul",
+                        [],
+                        true
+                    ),
+                ]
             );
         }
         if (
@@ -84,20 +90,16 @@ internal static class DecisionEvaluator
         }
 
         string model = obj["model"]?.Type == JTokenType.String ? ((string)obj["model"]).Trim() : "";
-        JArray blocked = NormalizeModelIds(obj["blockedModels"]);
-        JArray favorites = new(
-            NormalizeModelIds(obj["favoritedModels"])
-                .Values<string>()
-                .Where(id =>
-                    !blocked.Values<string>().Contains(id, StringComparer.OrdinalIgnoreCase)
-                )
-        );
-        if (blocked.Values<string>().Contains(model, StringComparer.OrdinalIgnoreCase))
+        string[] blocked = NormalizeModelIds(obj["blockedModels"]);
+        string[] favorites = NormalizeModelIds(obj["favoritedModels"])
+            .Where(id => !blocked.Contains(id, StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+        if (blocked.Contains(model, StringComparer.OrdinalIgnoreCase))
         {
             model = "";
         }
 
-        JArray normalized = [];
+        List<DecisionQuestion> normalized = [];
         HashSet<string> ids = new(StringComparer.Ordinal);
         HashSet<string> titles = new(StringComparer.OrdinalIgnoreCase);
         foreach (JObject row in questions.OfType<JObject>().Where(row => row.ContainsKey("title")))
@@ -155,7 +157,8 @@ internal static class DecisionEvaluator
             )
             {
                 throw new ArgumentException(
-                    $"Check the answer options for '{question}'. Use distinct, nonempty options in order."
+                    $"Check the answer options for '{question}'. Use distinct, nonempty options "
+                        + "in order."
                 );
             }
 
@@ -173,36 +176,33 @@ internal static class DecisionEvaluator
                 }
             }
             normalized.Add(
-                new JObject
-                {
-                    ["id"] = id,
-                    ["title"] = title,
-                    ["question"] = question,
-                    ["type"] = type,
-                    ["options"] = new JArray(labels),
-                    ["selected"] = (bool?)row["selected"] ?? false,
-                    ["skipIf"] = SkipValue(row),
-                }
+                new DecisionQuestion(
+                    id,
+                    title,
+                    question,
+                    type,
+                    labels,
+                    (bool?)row["selected"] ?? false,
+                    SkipValue(row)
+                )
             );
         }
-        return new JObject
-        {
-            ["model"] = model,
-            ["favoritedModels"] = favorites,
-            ["blockedModels"] = blocked,
-            ["questions"] = normalized,
-        };
+        return new DecisionSettings(
+            model,
+            Array.AsReadOnly(favorites),
+            Array.AsReadOnly(blocked),
+            normalized.AsReadOnly()
+        );
     }
 
-    private static JArray NormalizeModelIds(JToken value) =>
-        new(
-            (value as JArray ?? [])
-                .Where(id => id.Type == JTokenType.String)
-                .Values<string>()
-                .Select(id => id.Trim())
-                .Where(id => id.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-        );
+    private static string[] NormalizeModelIds(JToken value) =>
+        (value as JArray ?? [])
+            .Where(id => id.Type == JTokenType.String)
+            .Values<string>()
+            .Select(id => id.Trim())
+            .Where(id => id.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
     private static string SkipValue(JObject question) =>
         (string)question["type"] is "noul" or "choice"
@@ -210,44 +210,48 @@ internal static class DecisionEvaluator
             ? ((string)question["skipIf"]).Trim()
             : "";
 
-    private static string MatchableSkipValue(JObject question)
+    private static string MatchableSkipValue(DecisionQuestion question)
     {
-        string rule = SkipValue(question);
-        if (rule.Length == 0)
+        string rule = question.SkipIf;
+        if (string.IsNullOrEmpty(rule))
         {
             return "";
         }
 
         bool matchable =
-            (string)question["type"] == "noul"
+            question.Type == "noul"
                 ? rule.Equals("yes", StringComparison.OrdinalIgnoreCase)
                     || rule.Equals("no", StringComparison.OrdinalIgnoreCase)
-                : question["options"] is JArray options
-                    && options.Values<string>().Contains(rule, StringComparer.Ordinal);
+                : question.Options.Contains(rule, StringComparer.Ordinal);
         return matchable ? rule : "";
     }
 
     private static bool IsRemoteEndpoint(string endpoint) =>
         Uri.TryCreate(endpoint, UriKind.Absolute, out Uri uri) && !uri.IsLoopback;
 
-    internal sealed record Selection(string Evaluator, JObject[] Questions)
+    internal sealed record Selection(string Evaluator, IReadOnlyList<DecisionQuestion> Questions)
     {
-        internal int SkipQuestionCount { get; } =
-            Questions.Count(question => MatchableSkipValue(question).Length > 0);
-        internal bool HasSkipRules { get; } =
-            Questions.Any(question => SkipValue(question).Length > 0);
+        private readonly IReadOnlyList<DecisionQuestion> _questions =
+            Array.AsReadOnly(Questions.ToArray());
 
-        // Include order, definitions, titles and rules so a settings edit never replays stale decisions.
-        internal string CacheIdentity =>
-            new JObject
-            {
-                ["evaluator"] = Evaluator,
-                ["questions"] = new JArray(Questions.Select(question => question.DeepClone())),
-            }.ToString(Formatting.None);
+        public IReadOnlyList<DecisionQuestion> Questions
+        {
+            get => _questions;
+            init => _questions = Array.AsReadOnly(value.ToArray());
+        }
+
+        internal int SkipQuestionCount =>
+            Questions.Count(question => MatchableSkipValue(question).Length > 0);
+        internal bool HasSkipRules =>
+            Questions.Any(question => !string.IsNullOrEmpty(question.SkipIf));
+
+        // Include order, definitions, titles and rules so a settings edit never replays stale
+        // decisions.
+        internal string CacheIdentity => JsonConvert.SerializeObject(this);
     }
 
     internal static Selection ResolveSelection(
-        JToken config,
+        DecisionSettings config,
         string selectedId,
         string endpoint,
         string selectedModel = ""
@@ -259,49 +263,47 @@ internal static class DecisionEvaluator
         }
 
         bool useDefaults = string.IsNullOrEmpty(selectedId);
-        JObject[] selected = (config["questions"] as JArray)
-            .OfType<JObject>()
-            .Where(question =>
-                useDefaults
-                    ? (bool?)question["selected"] == true
-                    : (string)question["id"] == selectedId
-            )
+        DecisionQuestion[] selected = config.Questions
+            .Where(question => useDefaults ? question.Selected : question.Id == selectedId)
             .ToArray();
         if (selected.Length == 0 && !useDefaults)
         {
             throw new SwarmReadableErrorException(
-                "MagicPrompt: The saved decision question is unavailable. Choose another MP Decision Question on Generate."
+                "MagicPrompt: The saved decision question is unavailable. Choose another MP "
+                    + "Decision Question on Generate."
             );
         }
 
         string modelOverride = selectedModel?.Trim() ?? "";
-        string model = modelOverride.Length > 0 ? modelOverride : (string)config["model"];
-        bool blocked = (config["blockedModels"] as JArray ?? [])
-            .Values<string>()
-            .Contains(model, StringComparer.OrdinalIgnoreCase);
+        string model = modelOverride.Length > 0 ? modelOverride : config.Model;
+        bool blocked = config.BlockedModels.Contains(model, StringComparer.OrdinalIgnoreCase);
         if (modelOverride.Length > 0 && blocked)
         {
             throw new SwarmReadableErrorException(
-                $"MagicPrompt: Decision model '{model}' is blocked in Settings → Decision Models. Choose an unblocked MP Decision Model ID on Generate."
+                $"MagicPrompt: Decision model '{model}' is blocked in Settings → Decision Models. "
+                    + "Choose an unblocked MP Decision Model ID on Generate."
             );
         }
 
         if (selected.Length > 0 && (string.IsNullOrWhiteSpace(model) || blocked))
         {
             throw new SwarmReadableErrorException(
-                "MagicPrompt: Choose an unblocked MP Decision Model ID on Generate or set a default in Settings → Decision Models."
+                "MagicPrompt: Choose an unblocked MP Decision Model ID on Generate or set a "
+                    + "default in Settings → Decision Models."
             );
         }
 
         return new Selection(model, selected);
     }
 
-    /// <summary>Evaluates a new provider response before its text and decisions enter the cache together.</summary>
+    /// <summary>
+    /// Evaluates a new provider response before its text and decisions enter the cache together.
+    /// </summary>
     internal static PromptCache.Response CheckResponse(
         string text,
-        JObject fetched,
+        ChatResult fetched,
         Selection selection,
-        Func<JObject, CancellationToken, Task<JObject>> evaluate,
+        Func<DecisionRequest, CancellationToken, Task<DecisionResult>> evaluate,
         CancellationToken interruptToken
     )
     {
@@ -310,19 +312,20 @@ internal static class DecisionEvaluator
             return new PromptCache.Response(text);
         }
 
-        List<JObject> records = [];
+        List<DecisionRecord> records = [];
         void Note(string status, string message) =>
-            records.Add(new JObject { ["status"] = status, ["message"] = message });
-        if (selection == null || selection.Questions.Length == 0)
+            records.Add(new DecisionRecord { Status = status, Message = message });
+        if (selection == null || selection.Questions.Count == 0)
         {
             Note(
                 "skipped",
                 selection == null
                     ? "Decision checks require a remote LLM response."
-                    : "No questions are included in Settings defaults. Choose a question on Generate or include one in Settings defaults."
+                    : "No questions are included in Settings defaults. Choose a question on "
+                        + "Generate or include one in Settings defaults."
             );
         }
-        else if ((bool?)fetched?["decision_source"]?["remote"] != true)
+        else if (fetched?.DecisionSource == null)
         {
             Note("skipped", "No remote provider response to check.");
         }
@@ -352,63 +355,55 @@ internal static class DecisionEvaluator
         return new PromptCache.Response(text, records);
     }
 
-    /// <summary>Each caller gets its own metadata, including cache hits and in-flight waiters.</summary>
-    internal static JObject Replay(PromptCache.Response response, T2IParamInput input, int tagIndex)
+    /// <summary>
+    /// Each caller gets its own metadata, including cache hits and in-flight waiters.
+    /// </summary>
+    internal static DecisionRecord Replay(PromptCache.Response response, T2IParamInput input, int tagIndex)
     {
-        JObject[] records = response.DecisionsForTag(tagIndex);
+        DecisionRecord[] records = response.DecisionsForTag(tagIndex);
         if (records.Length > 0)
         {
             AddMetadata(input, records);
         }
 
-        return records.FirstOrDefault(record => (bool?)record["generation_skipped"] == true);
+        return records.FirstOrDefault(record => record.GenerationSkipped == true);
     }
 
-    internal static void AddMetadata(T2IParamInput input, IEnumerable<JObject> records)
+    internal static void AddMetadata(T2IParamInput input, IEnumerable<DecisionRecord> records)
     {
-        // Swarm makes shallow copies of ExtraMeta. Replace its array instead of mutating a shared instance.
+        // Swarm makes shallow copies of ExtraMeta. Replace its array instead of mutating a shared
+        // instance.
         JArray results =
             input.ExtraMeta.TryGetValue("mp_decisions", out object value)
             && value is JArray previous
                 ? (JArray)previous.DeepClone()
                 : new JArray();
-        foreach (JObject record in records)
+        foreach (DecisionRecord record in records)
         {
-            results.Add(record.DeepClone());
+            results.Add(JObject.FromObject(record));
         }
 
         input.ExtraMeta["mp_decisions"] = results;
     }
 
-    internal static async Task<JObject> EvaluateAsync(
-        JObject fetched,
+    internal static async Task<DecisionRecord> EvaluateAsync(
+        ChatResult fetched,
         Selection selection,
         int tagIndex,
-        Func<JObject, CancellationToken, Task<JObject>> evaluate,
-        Action<JObject> save,
+        Func<DecisionRequest, CancellationToken, Task<DecisionResult>> evaluate,
+        Action<DecisionRecord> save,
         CancellationToken interruptToken
     )
     {
-        // A typed origin marker comes only from the provider fetch, never from the decision HTTP client.
-        if (
-            selection == null
-            || fetched?["decision_source"] is not JObject source
-            || (bool?)source["remote"] != true
-            || fetched["decision_evidence"]?.Type != JTokenType.String
-        )
-        {
-            return null;
-        }
-
-        string evidence = (string)fetched["decision_evidence"];
-        if (string.IsNullOrWhiteSpace(evidence))
+        DecisionSource source = fetched?.DecisionSource;
+        if (selection == null || string.IsNullOrWhiteSpace(source?.Evidence))
         {
             return null;
         }
 
         string requestId = Guid.NewGuid().ToString("N");
         int remainingSkipChecks = selection.SkipQuestionCount;
-        foreach (JObject question in selection.Questions)
+        foreach (DecisionQuestion question in selection.Questions)
         {
             if (interruptToken.IsCancellationRequested)
             {
@@ -418,89 +413,62 @@ internal static class DecisionEvaluator
             using CancellationTokenSource deadline =
                 CancellationTokenSource.CreateLinkedTokenSource(interruptToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(90));
-            JObject definition = (JObject)question.DeepClone();
-            definition.Remove("selected");
-            definition.Remove("title");
-            definition.Remove("skipIf");
+            DecisionDefinition definition = question.ToDefinition();
             string version = Convert.ToHexString(
-                SHA256.HashData(Encoding.UTF8.GetBytes(definition.ToString(Formatting.None)))
+                SHA256.HashData(Encoding.UTF8.GetBytes(
+                    JsonConvert.SerializeObject(definition with { Title = null })
+                ))
             );
-            definition["title"] = question["title"];
-            JObject record = new()
+            DecisionRecord record = new()
             {
-                ["schema_version"] = 1,
-                ["time_utc"] = DateTimeOffset.UtcNow.ToString("O"),
-                ["request_id"] = requestId,
-                ["tag_index"] = tagIndex,
-                ["source"] = source.DeepClone(),
-                ["decision"] = definition,
-                ["decision_version"] = version,
-                ["evaluator"] = selection.Evaluator,
+                SchemaVersion = 1,
+                TimeUtc = DateTimeOffset.UtcNow.ToString("O"),
+                RequestId = requestId,
+                TagIndex = tagIndex,
+                Source = source,
+                Definition = definition,
+                Version = version,
+                Evaluator = selection.Evaluator,
             };
-            JObject request = new()
-            {
-                ["evidence"] = evidence,
-                ["question"] = question["question"],
-                ["type"] = question["type"],
-                ["options"] = question["options"],
-                ["evaluator"] = selection.Evaluator,
-            };
+            DecisionRequest request = new(
+                source.Evidence,
+                question.Question,
+                question.Type,
+                question.Options,
+                selection.Evaluator
+            );
             Stopwatch elapsed = Stopwatch.StartNew();
             try
             {
                 deadline.Token.ThrowIfCancellationRequested();
-                JObject response = await evaluate(request, deadline.Token).ConfigureAwait(false);
+                DecisionResult response = await evaluate(request, deadline.Token).ConfigureAwait(false);
                 interruptToken.ThrowIfCancellationRequested();
-                if (
-                    response["error"] != null
-                    || response["answer"] is not JValue answer
-                    || answer.Type == JTokenType.Null
-                    || string.IsNullOrWhiteSpace((string)response["evaluator_model"])
-                )
+                if (response?.Answer == null || string.IsNullOrWhiteSpace(response.EvaluatorModel))
                 {
-                    throw new InvalidOperationException(
-                        (string)response["error"] ?? "Decision model returned an incomplete result."
-                    );
+                    throw new InvalidOperationException("Decision model returned an incomplete result.");
                 }
 
-                record["status"] = "ok";
-                foreach (
-                    string key in new[]
-                    {
-                        "answer",
-                        "probabilities",
-                        "evaluator_model",
-                        "metrics",
-                        "confidence",
-                        "evaluator_source",
-                    }
-                )
-                {
-                    if (response[key] is JToken value)
-                    {
-                        record[key] = value.DeepClone();
-                    }
-                }
+                record = record with { Status = "ok", Result = response };
             }
             catch (OperationCanceledException) when (interruptToken.IsCancellationRequested)
             {
-                record["status"] = "cancelled";
-                record["message"] = "Generation cancelled";
+                record = record with { Status = "cancelled", Message = "Generation cancelled" };
             }
             catch (Exception ex)
             {
-                record["status"] = "error";
-                record["error"] =
-                    ex is OperationCanceledException ? "Decision model timed out" : ex.Message;
+                record = record with
+                {
+                    Status = "error",
+                    Error = ex is OperationCanceledException ? "Decision model timed out" : ex.Message,
+                };
             }
-            record["latency_ms"] = elapsed.Elapsed.TotalMilliseconds;
+            record = record with { LatencyMs = elapsed.Elapsed.TotalMilliseconds };
             string skipIf = MatchableSkipValue(question);
-            bool completed = (string)record["status"] == "ok";
-            bool skip = completed && MatchesSkipRule(question, record["answer"], skipIf);
+            bool completed = record.Status == "ok";
+            bool skip = completed && MatchesSkipRule(question, record.Result?.Answer, skipIf);
             if (skip)
             {
-                record["generation_skipped"] = true;
-                record["skip_if"] = skipIf;
+                record = record with { GenerationSkipped = true, SkipIf = skipIf };
             }
             save(record);
             if (skip)
@@ -521,20 +489,20 @@ internal static class DecisionEvaluator
         return null;
     }
 
-    private static bool MatchesSkipRule(JObject question, JToken answer, string rule)
+    private static bool MatchesSkipRule(DecisionQuestion question, DecisionAnswer answer, string rule)
     {
         if (string.IsNullOrEmpty(rule))
         {
             return false;
         }
 
-        return (string)question["type"] switch
+        return question.Type switch
         {
-            "noul" when answer?.Type == JTokenType.Boolean => rule.Equals(
-                (bool)answer ? "yes" : "no",
+            "noul" when answer is DecisionAnswer.YesNo answerValue => rule.Equals(
+                answerValue.Value ? "yes" : "no",
                 StringComparison.OrdinalIgnoreCase
             ),
-            "choice" when answer?.Type == JTokenType.String => rule == (string)answer,
+            "choice" when answer is DecisionAnswer.Choice answerValue => rule == answerValue.Label,
             _ => false,
         };
     }

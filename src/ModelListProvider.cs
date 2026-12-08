@@ -1,5 +1,5 @@
 using MagicPromptExtension.WebAPI;
-using Newtonsoft.Json.Linq;
+using MagicPromptExtension.WebAPI.Models;
 using SwarmUI.Accounts;
 
 namespace MagicPromptExtension;
@@ -10,16 +10,18 @@ public static class ModelListProvider
     private const string DecisionSettingsDefault = "///Settings default";
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(10);
     private static readonly object _cacheLock = new();
-    private static JObject _cachedResponse;
+    private static IReadOnlyList<ModelData> _cachedPromptModels;
     private static DateTime _cacheTimeUtc;
-    private static JArray _cachedDecisionModels;
+    private static long _promptCatalogGeneration;
+    private static IReadOnlyList<DecisionModel> _cachedDecisionModels;
 
     /// <summary>Discard the prompt-model catalog after a provider or preference change.</summary>
     public static void InvalidateCache()
     {
         lock (_cacheLock)
         {
-            _cachedResponse = null;
+            _cachedPromptModels = null;
+            _promptCatalogGeneration++;
         }
     }
 
@@ -29,14 +31,8 @@ public static class ModelListProvider
 
         try
         {
-            var response = GetCachedResponse(session);
-            if (response?["success"]?.Value<bool>() != true)
-            {
-                return defaultResponse;
-            }
-
-            var models = response["models"] as JArray;
-            if (models == null || models.Count == 0)
+            IReadOnlyList<ModelData> models = GetCachedPromptModels(session);
+            if (models.Count == 0)
             {
                 return defaultResponse;
             }
@@ -46,9 +42,9 @@ public static class ModelListProvider
 
             var favorites = new List<string>();
             var others = new List<string>();
-            foreach (var m in models)
+            foreach (ModelData model in models)
             {
-                var modelId = m?["model"]?.ToString();
+                string modelId = model.Model;
                 if (string.IsNullOrWhiteSpace(modelId))
                 {
                     continue;
@@ -59,8 +55,8 @@ public static class ModelListProvider
                     continue;
                 }
 
-                var name = m?["name"]?.ToString();
-                string costOut = m?["costOut"]?.ToString();
+                string name = model.Name;
+                string costOut = model.CostOut;
                 string entry = $"{modelId}///{FormatModelLabel(modelId, name, costOut)}";
                 if (favoritedIds.Contains(modelId))
                 {
@@ -88,36 +84,11 @@ public static class ModelListProvider
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var settingsResponse = WebAPI
-                .SessionSettings.GetMagicPromptSettings()
-                .GetAwaiter()
-                .GetResult();
-            if (settingsResponse?["success"]?.Value<bool>() != true)
+            SettingsView settings = SessionSettings.ReadMagicPromptSettings().View;
+            string backend = settings?.Backend?.ToLowerInvariant();
+            if (!string.IsNullOrEmpty(backend))
             {
-                return ids;
-            }
-
-            var settings = settingsResponse["settings"] as JObject;
-            var backend = settings?["backend"]?.ToString()?.ToLowerInvariant();
-            if (string.IsNullOrEmpty(backend))
-            {
-                return ids;
-            }
-
-            var map = settings[settingsKey] as JObject;
-            var arr = map?[backend] as JArray;
-            if (arr == null)
-            {
-                return ids;
-            }
-
-            foreach (var entry in arr)
-            {
-                var id = entry?.ToString()?.Trim();
-                if (!string.IsNullOrEmpty(id))
-                {
-                    ids.Add(id);
-                }
+                ids.UnionWith(settings.GetModelIds(settingsKey, backend));
             }
         }
         catch
@@ -132,24 +103,22 @@ public static class ModelListProvider
 
     public static List<string> GetDecisionQuestions(Session session)
     {
-        JObject settings =
-            SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"]
-            as JObject;
-        JArray questions = settings?["decisions"]?["questions"] as JArray ?? [];
+        IReadOnlyList<DecisionQuestion> questions =
+            SessionSettings.ReadMagicPromptSettings().Decisions?.Questions ?? [];
         List<string> options =
         [
-            questions.Any(row => (bool?)row["selected"] == true)
+            questions.Any(question => question.Selected)
                 ? "///Settings defaults"
                 : "///Settings defaults (none selected)",
         ];
-        options.AddRange(questions.Select(row => $"{row["id"]}///{row["title"]}"));
+        options.AddRange(questions.Select(question => $"{question.Id}///{question.Title}"));
         return options;
     }
 
     public static List<string> GetDecisionModelList(Session session)
     {
         // Swarm lists parameter values synchronously, including when decision checks are disabled.
-        JArray models;
+        IReadOnlyList<DecisionModel> models;
         lock (_cacheLock)
         {
             models = _cachedDecisionModels;
@@ -159,44 +128,46 @@ public static class ModelListProvider
             return [DecisionSettingsDefault];
         }
 
-        JObject settings =
-            SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult()["settings"]
-            as JObject;
-        return FormatDecisionModelOptions(settings?["decisions"], models);
+        DecisionSettings settings = SessionSettings.ReadMagicPromptSettings().Decisions;
+        return FormatDecisionModelOptions(settings, models);
     }
 
-    internal static void CacheDecisionModels(JArray models)
+    internal static IReadOnlyList<DecisionModel> ExchangeDecisionModels(
+        IReadOnlyList<DecisionModel> models
+    )
     {
         lock (_cacheLock)
         {
+            IReadOnlyList<DecisionModel> previous = _cachedDecisionModels;
             _cachedDecisionModels = models;
+            return previous;
         }
     }
 
-    internal static List<string> FormatDecisionModelOptions(JToken settings, JArray models)
+    internal static List<string> FormatDecisionModelOptions(
+        DecisionSettings settings,
+        IReadOnlyList<DecisionModel> models
+    )
     {
         List<string> options = [DecisionSettingsDefault];
         HashSet<string> blocked = new(
-            (settings?["blockedModels"] as JArray ?? []).Values<string>(),
+            settings?.BlockedModels ?? [],
             StringComparer.OrdinalIgnoreCase
         );
         HashSet<string> favorites = new(
-            (settings?["favoritedModels"] as JArray ?? []).Values<string>(),
+            settings?.FavoritedModels ?? [],
             StringComparer.OrdinalIgnoreCase
         );
         var orderedModels = models
-            .OfType<JObject>()
-            .Where(row => !blocked.Contains((string)row["model"]))
-            .OrderByDescending(row => favorites.Contains((string)row["model"]))
+            .Where(row => !blocked.Contains(row.Model))
+            .OrderByDescending(row => favorites.Contains(row.Model))
             .ThenByDescending(row =>
-                long.TryParse(row["created"]?.ToString(), out long created) ? created : 0
+                long.TryParse(row.Created?.ToString(), out long created) ? created : 0
             );
 
-        foreach (JObject row in orderedModels)
+        foreach (DecisionModel row in orderedModels)
         {
-            string id = (string)row["model"];
-            string name = (string)row["name"];
-            options.Add($"{id}///{FormatModelLabel(id, name, (string)row["costIn"])}");
+            options.Add($"{row.Model}///{FormatModelLabel(row.Model, (string)row.Name, row.CostIn)}");
         }
         return options;
     }
@@ -208,26 +179,20 @@ public static class ModelListProvider
         try
         {
             var titles = new Dictionary<string, string>();
-            var response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
-            var settings = response?["settings"] as JObject;
-            var instructions = settings?["instructions"] as JObject;
+            SettingsView settings = SessionSettings.ReadMagicPromptSettings().View;
+            InstructionSettingsView instructions = settings?.Instructions;
 
-            var prompt = instructions?["prompt"]?.ToString();
+            string prompt = instructions?.Prompt;
             if (!string.IsNullOrWhiteSpace(prompt))
             {
                 titles["prompt"] = "Default prompt";
             }
 
-            var custom = instructions?["custom"] as JObject;
-            if (custom != null)
+            foreach (CustomInstruction instruction in instructions?.CustomInstructions ?? [])
             {
-                foreach (var prop in custom.Properties())
+                if (!string.IsNullOrEmpty(instruction.Title))
                 {
-                    var title = prop.Value?["title"]?.ToString();
-                    if (!string.IsNullOrEmpty(title))
-                    {
-                        titles[prop.Name] = title;
-                    }
+                    titles[instruction.Id] = instruction.Title;
                 }
             }
 
@@ -236,12 +201,7 @@ public static class ModelListProvider
                 return defaultResponse;
             }
 
-            var savedOrder =
-                (settings?["instructionOrder"] as JArray)
-                    ?.OfType<JValue>()
-                    .Where(value => value.Type == JTokenType.String)
-                    .Select(value => value.ToString())
-                ?? [];
+            IEnumerable<string> savedOrder = settings.InstructionOrder;
             return savedOrder
                 .Concat(titles.Keys)
                 .Distinct()
@@ -255,24 +215,33 @@ public static class ModelListProvider
         }
     }
 
-    private static JObject GetCachedResponse(Session session)
+    private static IReadOnlyList<ModelData> GetCachedPromptModels(Session session)
     {
+        long generation;
         lock (_cacheLock)
         {
-            if (_cachedResponse != null && DateTime.UtcNow - _cacheTimeUtc < CacheTtl)
+            if (_cachedPromptModels != null && DateTime.UtcNow - _cacheTimeUtc < CacheTtl)
             {
-                return _cachedResponse;
+                return _cachedPromptModels;
             }
+            generation = _promptCatalogGeneration;
         }
 
-        var response = LLMAPICalls.GetMagicPromptModels(session).GetAwaiter().GetResult();
+        IReadOnlyList<ModelData> models = LLMAPICalls
+            .FetchModelRows(session)
+            .GetAwaiter()
+            .GetResult();
 
         lock (_cacheLock)
         {
-            _cachedResponse = response;
+            if (generation != _promptCatalogGeneration)
+            {
+                return _cachedPromptModels ?? [];
+            }
+            _cachedPromptModels = models;
             _cacheTimeUtc = DateTime.UtcNow;
         }
 
-        return response;
+        return models;
     }
 }

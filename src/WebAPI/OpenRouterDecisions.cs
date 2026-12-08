@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
@@ -14,10 +15,17 @@ public class OpenRouterDecisions : LLMAPICalls
     private const string ModelsUrl =
         "https://openrouter.ai/api/v1/models?output_modalities=decisions&input_modalities=text";
 
-    public static Task<JObject> GetMagicPromptDecisionModels(Session session) =>
-        FetchDecisionModels(HttpClient);
+    internal sealed record DecisionModelList(
+        [property: JsonProperty("success")] bool Success,
+        [property: JsonProperty("models", NullValueHandling = NullValueHandling.Ignore)]
+            IReadOnlyList<DecisionModel> Models = null,
+        [property: JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)] string Error = null
+    );
 
-    internal static async Task<JObject> FetchDecisionModels(HttpClient client)
+    public static async Task<JObject> GetMagicPromptDecisionModels(Session session) =>
+        JObject.FromObject(await FetchDecisionModels(HttpClient));
+
+    internal static async Task<DecisionModelList> FetchDecisionModels(HttpClient client)
     {
         try
         {
@@ -30,35 +38,40 @@ public class OpenRouterDecisions : LLMAPICalls
                 .ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return CreateErrorResponse(
-                    ErrorHandler.ProcessErrorResponse(json, response.StatusCode, "openrouter")
+                return new DecisionModelList(
+                    false,
+                    Error: ErrorHandler.ProcessErrorResponse(json, response.StatusCode, "openrouter")
                 );
             }
 
-            JArray models = ParseModels(JObject.Parse(json));
-            ModelListProvider.CacheDecisionModels(models);
-            return new JObject { ["success"] = true, ["models"] = models };
+            IReadOnlyList<DecisionModel> models = ParseModels(JObject.Parse(json));
+            ModelListProvider.ExchangeDecisionModels(models);
+            return new DecisionModelList(true, models);
         }
         catch (OperationCanceledException)
         {
-            return CreateErrorResponse(
-                "OpenRouter decision model listing timed out. Try Refresh again."
+            return new DecisionModelList(
+                false,
+                Error: "OpenRouter decision model listing timed out. Try Refresh again."
             );
         }
         catch (Exception ex)
         {
-            return CreateErrorResponse($"Could not load OpenRouter decision models: {ex.Message}");
+            return new DecisionModelList(
+                false,
+                Error: $"Could not load OpenRouter decision models: {ex.Message}"
+            );
         }
     }
 
-    internal static JArray ParseModels(JObject response)
+    internal static IReadOnlyList<DecisionModel> ParseModels(JObject response)
     {
         if (response["data"] is not JArray data)
         {
             throw new InvalidOperationException("OpenRouter returned no decision catalog.");
         }
 
-        JArray models = [];
+        List<DecisionModel> models = [];
         foreach (JObject model in data.OfType<JObject>())
         {
             if (
@@ -74,16 +87,14 @@ public class OpenRouterDecisions : LLMAPICalls
             }
 
             models.Add(
-                new JObject
-                {
-                    ["model"] = model["id"],
-                    ["name"] = model["name"] ?? model["id"],
-                    ["created"] = model["created"],
-                    ["costIn"] = Price(model["pricing"]?["prompt"], 1_000_000),
-                    ["costOut"] = Price(model["pricing"]?["completion"], 1_000_000),
-                    ["costRequest"] = Price(model["pricing"]?["request"], 1),
-                    ["decisionModel"] = true,
-                }
+                new DecisionModel(
+                    (string)model["id"],
+                    (model["name"] ?? model["id"]).DeepClone(),
+                    model["created"]?.DeepClone(),
+                    Price(model["pricing"]?["prompt"], 1_000_000),
+                    Price(model["pricing"]?["completion"], 1_000_000),
+                    Price(model["pricing"]?["request"], 1)
+                )
             );
         }
         return models;
@@ -100,40 +111,74 @@ public class OpenRouterDecisions : LLMAPICalls
             ? "$" + (price * multiplier).ToString("0.########", CultureInfo.InvariantCulture)
             : "—";
 
-    internal static JObject BuildRequest(JObject request)
-    {
-        string type = (string)request["type"];
-        JArray options = request["options"] as JArray ?? [];
-        JObject question = new() { ["type"] = type, ["instructions"] = request["question"] };
-        if (type == "noul" && options.Count == 2)
-        {
-            question["criteria"] = new JObject { ["false"] = options[0], ["true"] = options[1] };
-        }
-        else if (type == "choice")
-        {
-            question["criteria"] = new JObject(
-                options.Select(
-                    (option, index) => new JProperty($"option_{index}", option.DeepClone())
-                )
-            );
-        }
-        else if (type == "score")
-        {
-            question["criteria"] = options.DeepClone();
-        }
+    internal sealed record ProviderRequest(
+        [property: JsonProperty("model")] string Model,
+        [property: JsonProperty("state")] string State,
+        [property: JsonProperty("questions")] ProviderQuestions Questions
+    );
 
-        return new JObject
+    internal sealed record ProviderQuestions(
+        [property: JsonProperty("decision")] ProviderQuestion Decision
+    );
+
+    internal record ProviderQuestion(
+        [property: JsonProperty("type")] string Type,
+        [property: JsonProperty("instructions")] string Instructions
+    );
+
+    private sealed record YesNoCriteria(
+        [property: JsonProperty("false")] string False,
+        [property: JsonProperty("true")] string True
+    );
+
+    private sealed record YesNoQuestion(
+        string Instructions,
+        [property: JsonProperty("criteria")] YesNoCriteria Criteria
+    ) : ProviderQuestion("noul", Instructions);
+
+    private sealed record ChoiceQuestion(
+        string Instructions,
+        [property: JsonProperty("criteria")] IReadOnlyDictionary<string, string> Criteria
+    ) : ProviderQuestion("choice", Instructions);
+
+    private sealed record ScoreQuestion(
+        string Instructions,
+        [property: JsonProperty("criteria")] IReadOnlyList<string> Criteria
+    ) : ProviderQuestion("score", Instructions);
+
+    internal static ProviderRequest BuildRequest(DecisionRequest request)
+    {
+        IReadOnlyList<string> options = request.Options;
+        ProviderQuestion question = request.Type switch
         {
-            ["model"] = request["evaluator"],
-            ["state"] = request["evidence"],
-            ["questions"] = new JObject { ["decision"] = question },
+            "noul" when options.Count == 2 => new YesNoQuestion(
+                request.Question,
+                new YesNoCriteria(options[0], options[1])
+            ),
+            "choice" => new ChoiceQuestion(
+                request.Question,
+                options
+                    .Select((option, index) =>
+                        new KeyValuePair<string, string>(OptionKey(index), option)
+                    )
+                    .ToDictionary(pair => pair.Key, pair => pair.Value)
+            ),
+            "score" => new ScoreQuestion(request.Question, options),
+            _ => new ProviderQuestion(request.Type, request.Question),
         };
+        return new ProviderRequest(
+            request.Evaluator,
+            request.Evidence,
+            new ProviderQuestions(question)
+        );
     }
 
-    internal static async Task<JObject> RequestAsync(
-        JObject request,
+    private static string OptionKey(int index) => $"option_{index}";
+
+    internal static async Task<DecisionResult> RequestAsync(
+        DecisionRequest request,
         CancellationToken token,
-        JObject settings,
+        SettingsView settings,
         Session session
     )
     {
@@ -144,7 +189,7 @@ public class OpenRouterDecisions : LLMAPICalls
         }
 
         message.Content = new StringContent(
-            BuildRequest(request).ToString(Formatting.None),
+            JsonConvert.SerializeObject(BuildRequest(request)),
             Encoding.UTF8,
             "application/json"
         );
@@ -162,7 +207,7 @@ public class OpenRouterDecisions : LLMAPICalls
         return ParseResponse(request, JObject.Parse(json));
     }
 
-    internal static JObject ParseResponse(JObject request, JObject response)
+    internal static DecisionResult ParseResponse(DecisionRequest request, JObject response)
     {
         if (response["error"] != null)
         {
@@ -174,7 +219,7 @@ public class OpenRouterDecisions : LLMAPICalls
             throw new InvalidOperationException("OpenRouter returned no decision answer.");
         }
 
-        string type = (string)request["type"];
+        string type = request.Type;
         if ((string)answer["type"] == "refusal")
         {
             throw new InvalidOperationException(
@@ -193,21 +238,22 @@ public class OpenRouterDecisions : LLMAPICalls
             );
         }
 
-        JArray options = request["options"] as JArray ?? [];
-        JObject result = new() { ["evaluator_model"] = response["model"] };
+        IReadOnlyList<string> options = request.Options;
+        DecisionAnswer value;
+        IReadOnlyList<double> distribution = null;
         switch (type)
         {
             case "noul":
                 double probability = Number(answer["noul"], 0, 1);
-                result["answer"] = probability > 0.5;
-                result["probabilities"] = new JArray(1 - probability, probability);
+                value = new DecisionAnswer.YesNo(probability > 0.5);
+                distribution = Array.AsReadOnly(new[] { 1 - probability, probability });
                 break;
             case "choice":
                 string choice =
                     answer["choice"]?.Type == JTokenType.String ? (string)answer["choice"] : "";
                 int index = Enumerable
                     .Range(0, options.Count)
-                    .FirstOrDefault(i => choice == $"option_{i}", -1);
+                    .FirstOrDefault(i => choice == OptionKey(i), -1);
                 if (index < 0)
                 {
                     throw new InvalidOperationException(
@@ -215,12 +261,9 @@ public class OpenRouterDecisions : LLMAPICalls
                     );
                 }
 
-                result["answer"] = options[index].DeepClone();
-                CopyProbabilities(answer, result, options.Count, i => $"option_{i}");
-                if (
-                    result["probabilities"] is JArray distribution
-                    && (double)distribution[index] + 0.001 < distribution.Values<double>().Max()
-                )
+                value = new DecisionAnswer.Choice(options[index]);
+                distribution = ReadProbabilities(answer, options.Count, OptionKey);
+                if (distribution != null && distribution[index] + 0.001 < distribution.Max())
                 {
                     throw new InvalidOperationException(
                         "OpenRouter returned a decision choice inconsistent with its probabilities."
@@ -229,10 +272,9 @@ public class OpenRouterDecisions : LLMAPICalls
 
                 break;
             case "score":
-                result["answer"] = Number(answer["score"], 0, options.Count - 1);
-                CopyProbabilities(
+                value = new DecisionAnswer.Score(Number(answer["score"], 0, options.Count - 1));
+                distribution = ReadProbabilities(
                     answer,
-                    result,
                     options.Count,
                     i => i.ToString(CultureInfo.InvariantCulture)
                 );
@@ -240,27 +282,27 @@ public class OpenRouterDecisions : LLMAPICalls
             default:
                 throw new InvalidOperationException("Unsupported decision answer type.");
         }
-        if (answer["confidence"] != null)
-        {
-            result["confidence"] = Number(answer["confidence"], 0, 1);
-        }
-
-        result["evaluator_source"] = new JObject
-        {
-            ["provider"] = "openrouter",
-            ["requested_model"] = request["evaluator"],
-            ["model"] = response["model"],
-            ["routed_provider"] = response["provider"]?.DeepClone(),
-            ["provider_request_id"] = response["id"]?.DeepClone(),
-            ["usage"] = response["usage"]?.DeepClone(),
-        };
-        result["metrics"] = new JObject
-        {
-            ["input_tokens"] = response["usage"]?["input_tokens"],
-            ["generated_tokens"] = response["usage"]?["output_tokens"],
-            ["cost"] = response["usage"]?["cost"],
-        };
-        return result;
+        string model = (string)response["model"];
+        JToken usage = response["usage"];
+        return new DecisionResult(
+            value,
+            model,
+            distribution,
+            answer["confidence"] == null ? null : Number(answer["confidence"], 0, 1),
+            new DecisionEvaluatorSource(
+                "openrouter",
+                request.Evaluator,
+                model,
+                response["provider"]?.DeepClone(),
+                response["id"]?.DeepClone(),
+                usage?.DeepClone()
+            ),
+            new DecisionMetrics(
+                usage?["input_tokens"]?.DeepClone(),
+                usage?["output_tokens"]?.DeepClone(),
+                usage?["cost"]?.DeepClone()
+            )
+        );
     }
 
     private static double Number(JToken token, double minimum, double maximum)
@@ -281,16 +323,15 @@ public class OpenRouterDecisions : LLMAPICalls
         return value;
     }
 
-    private static void CopyProbabilities(
+    private static IReadOnlyList<double> ReadProbabilities(
         JObject answer,
-        JObject result,
         int count,
         Func<int, string> key
     )
     {
         if (answer["probabilities"] == null)
         {
-            return;
+            return null;
         }
 
         if (answer["probabilities"] is not JObject probabilities || probabilities.Count != count)
@@ -312,6 +353,6 @@ public class OpenRouterDecisions : LLMAPICalls
             );
         }
 
-        result["probabilities"] = new JArray(values);
+        return Array.AsReadOnly(values);
     }
 }

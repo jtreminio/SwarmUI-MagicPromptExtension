@@ -96,7 +96,9 @@ public static class MagicPromptPermissions
 [API.APIClass("API routes related to MagicPromptExtension extension")]
 public class MagicPromptAPI
 {
-    /// <summary>Registers the API calls for the extension, enabling methods to be called from JavaScript with appropriate permissions.</summary>
+    /// <summary>
+    /// Registers the extension's JavaScript API calls and their permissions.
+    /// </summary>
     public static void Register()
     {
         API.RegisterAPICall(
@@ -151,7 +153,8 @@ public class MagicPromptAPI
             "OpenRouter",
             "https://openrouter.ai/keys",
             new HtmlString(
-                "To use OpenRouter models in MagicPrompt, you must set your OpenRouter API key. OpenRouter gives you access to many different models through a single API."
+                "To use OpenRouter models in MagicPrompt, you must set your OpenRouter API key. "
+                    + "OpenRouter gives you access to many different models through a single API."
             )
         );
         RegisterApiKeyIfNeeded(
@@ -160,18 +163,20 @@ public class MagicPromptAPI
             "OpenAI API (Local)",
             "#",
             new HtmlString(
-                "For connecting to local servers that implement the OpenAI API schema (like LM Studio, text-generation-webui, or LocalAI). You may need to provide API keys or connection details depending on your local setup."
+                "For connecting to local servers that implement the OpenAI API schema "
+                    + "(like LM Studio, text-generation-webui, or LocalAI). You may need to "
+                    + "provide API keys or connection details depending on your local setup."
             )
         );
     }
 
     public static Task<JObject> InspectMagicPrompt(string prompt) =>
-        Task.FromResult(PromptInspector.Inspect(prompt ?? ""));
+        Task.FromResult(JObject.FromObject(PromptInspector.Inspect(prompt ?? "")));
 
     public static Task<JObject> ClearMagicPromptCache()
     {
         MagicPromptExtension.ClearPromptCache();
-        return Task.FromResult(new JObject { ["success"] = true });
+        return Task.FromResult(JObject.FromObject(new ApiSuccess()));
     }
 
     public static Task<JObject> GetMagicPromptStats() => StatsResponse(ModelStats.Read);
@@ -188,11 +193,19 @@ public class MagicPromptAPI
         return StatsResponse(() => ModelStats.Reset(provider, model));
     }
 
-    private static Task<JObject> StatsResponse(Func<JArray> operation)
+    private sealed record StatsResult(
+        [property: JsonProperty("models")] ModelStats.Row[] Models
+    )
+    {
+        [JsonProperty("success", Order = -1)]
+        public bool Success => true;
+    }
+
+    private static Task<JObject> StatsResponse(Func<ModelStats.Row[]> operation)
     {
         try
         {
-            return Task.FromResult(new JObject { ["success"] = true, ["models"] = operation() });
+            return Task.FromResult(JObject.FromObject(new StatsResult(operation())));
         }
         catch (Exception ex)
         {
@@ -230,7 +243,7 @@ public class MagicPromptAPI
         }
     }
 
-    /// <summary>Makes the JSON response into a structured object and extracts the message content based on the backend type.</summary>
+    /// <summary>Reads the message content from the provider's response.</summary>
     /// <returns>The rewritten prompt, or null if deserialization fails.</returns>
     public static async Task<string> DeserializeResponse(
         HttpResponseMessage response,
@@ -302,40 +315,13 @@ public class MagicPromptAPI
                             throw new InvalidOperationException(
                                 ErrorHandler.FormatErrorMessage(
                                     ErrorType.TokenLimit,
-                                    $"The response from {openRouterResponse.Model} was cut off because it reached the maximum allowed length.",
+                                    $"The response from {openRouterResponse.Model} was cut off "
+                                        + "because it reached the maximum allowed length.",
                                     "openrouter"
                                 )
                             );
                         }
-                        OpenRouterMessage message = choice.Message;
-                        if (message != null)
-                        {
-                            // Handle both string and object content
-                            messageContent = message.Content?.ToString();
-                            if (string.IsNullOrEmpty(messageContent) && message.Content != null)
-                            {
-                                // Try to extract content from a structured response
-                                try
-                                {
-                                    Dictionary<string, string> contentObj =
-                                        JsonConvert.DeserializeObject<Dictionary<string, string>>(
-                                            message.Content.ToString()
-                                        );
-                                    if (
-                                        contentObj != null
-                                        && contentObj.TryGetValue("text", out string value)
-                                    )
-                                    {
-                                        messageContent = value;
-                                    }
-                                }
-                                catch
-                                {
-                                    // If we can't parse as JSON, use the content as is
-                                    messageContent = message.Content.ToString();
-                                }
-                            }
-                        }
+                        messageContent = choice.Message?.Content;
                     }
                     if (string.IsNullOrEmpty(messageContent))
                     {
@@ -365,7 +351,7 @@ public class MagicPromptAPI
         }
     }
 
-    /// <summary>OpenRouter exposes prices as USD dollars per token; format for UI as USD per million output tokens.</summary>
+    /// <summary>Formats OpenRouter's per-token price as USD per million output tokens.</summary>
     internal static string FormatOpenRouterCompletionCostPerMillionOut(string completionUsdPerToken)
     {
         if (string.IsNullOrWhiteSpace(completionUsdPerToken))
@@ -500,31 +486,6 @@ public class MagicPromptAPI
         }
     }
 
-    public static JObject CreateSuccessResponse(
-        string response,
-        List<ModelData> models = null,
-        JObject settings = null,
-        bool audioInputSent = false
-    )
-    {
-        JObject result = new()
-        {
-            ["success"] = true,
-            ["response"] = response,
-            ["models"] = models != null ? JArray.FromObject(models) : null,
-            ["settings"] = settings,
-        };
-        if (audioInputSent)
-        {
-            result["audioInputSent"] = true;
-        }
-        return result;
-    }
-
-    /// <summary>Creates a JSON object for a failure, includes the error message.</summary>
-    /// <returns>The success bool and the error to the JavaScript function that called it.</returns>
-    public static JObject CreateErrorResponse(string errorMessage)
-    {
-        return new JObject { { "success", false }, { "error", errorMessage } };
-    }
+    public static JObject CreateErrorResponse(string errorMessage) =>
+        JObject.FromObject(new ApiError(errorMessage));
 }

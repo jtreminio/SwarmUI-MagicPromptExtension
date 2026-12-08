@@ -66,7 +66,11 @@ public class MagicPromptExtension : Extension
         _paramUseCache = T2IParamTypes.Register<bool>(
             new T2IParamType(
                 Name: "MP Use Cache",
-                Description: "Reuse cached LLM results and decision checks for matching prompts across image seeds. Active Skip If rules always keep separate results per image seed, replaying both accepted responses and skips. When disabled, results are still cached, but only reused when the prompt, image seed, and LLM model all match. Changing decision questions, rules, or evaluator creates a new cache entry.",
+                Description: "Reuse cached LLM results and decision checks for matching prompts across image seeds. "
+                    + "Active Skip If rules always keep separate results per image seed, replaying both accepted "
+                    + "responses and skips. When disabled, results are still cached, but only reused when the prompt, "
+                    + "image seed, and LLM model all match. Changing decision questions, rules, or evaluator creates a "
+                    + "new cache entry.",
                 Default: "true",
                 Group: paramGroup,
                 OrderPriority: 6
@@ -113,7 +117,9 @@ public class MagicPromptExtension : Extension
         OnlyGroups = T2IParamTypes.Register<string>(
             new T2IParamType(
                 Name: "Only Groups",
-                Description: "Run MagicPrompt tags in these groups and their dependencies. Leave blank for all. Separate names with commas or semicolons. Use none for ungrouped tags and !audio to exclude audio.",
+                Description: "Run MagicPrompt tags in these groups and their dependencies. "
+                    + "Leave blank for all. Separate names with commas or semicolons. "
+                    + "Use none for ungrouped tags and !audio to exclude audio.",
                 Default: "",
                 IgnoreIf: "",
                 Group: paramGroup,
@@ -124,7 +130,9 @@ public class MagicPromptExtension : Extension
         _paramPostFilter = T2IParamTypes.Register<string>(
             new T2IParamType(
                 Name: "MP Post-Filter",
-                Description: "Filter each mpprompt tag's output, or the whole positive prompt when it has no mpprompt tags. Works with or without LLM requests. Enter one literal per line to remove it, or use \"FOO=BAR\" (double quotes required) to replace FOO with BAR.",
+                Description: "Filter each mpprompt tag's output, or the whole positive prompt when it has no "
+                    + "mpprompt tags. Works with or without LLM requests. Enter one literal per line to "
+                    + "remove it, or use \"FOO=BAR\" (double quotes required) to replace FOO with BAR.",
                 Default: "",
                 IgnoreIf: "",
                 Group: paramGroup,
@@ -138,7 +146,10 @@ public class MagicPromptExtension : Extension
         _paramThinking = T2IParamTypes.Register<string>(
             new T2IParamType(
                 Name: "MP Thinking",
-                Description: "How much thinking/reasoning effort the LLM uses before responding. 'None' disables thinking where the backend supports an off switch. Mapping per backend: OpenRouter reasoning effort, local API reasoning_effort. Levels only work on reasoning-capable models; some backends reject unsupported levels.",
+                Description: "How much thinking/reasoning effort the LLM uses before responding. 'None' disables "
+                    + "thinking where the backend supports an off switch. Mapping per backend: OpenRouter "
+                    + "reasoning effort, local API reasoning_effort. Levels only work on reasoning-capable "
+                    + "models; some backends reject unsupported levels.",
                 Default: "none",
                 IgnoreIf: "none",
                 GetValues: _ => ["none///None", "low///Low", "medium///Medium", "high///High"],
@@ -170,7 +181,8 @@ public class MagicPromptExtension : Extension
         _paramDisableLlmRequest = T2IParamTypes.Register<bool>(
             new T2IParamType(
                 Name: "Disable LLM Request",
-                Description: "Skip LLM requests and cached responses, using the original mpprompt tag text. No MP Model ID is required.",
+                Description: "Skip LLM requests and cached responses, using the original mpprompt tag text. "
+                    + "No MP Model ID is required.",
                 Default: "false",
                 IgnoreIf: "false",
                 Group: paramGroup,
@@ -181,7 +193,8 @@ public class MagicPromptExtension : Extension
         _paramDecisionChecks = T2IParamTypes.Register<bool>(
             new T2IParamType(
                 Name: "MP Decision Checks",
-                Description: "Run the selected decision questions on newly fetched remote LLM responses. Results are included in image metadata.",
+                Description: "Run the selected decision questions on newly fetched remote LLM responses. "
+                    + "Results are included in image metadata.",
                 Default: "false",
                 IgnoreIf: "false",
                 Group: paramGroup,
@@ -191,7 +204,8 @@ public class MagicPromptExtension : Extension
         _paramDecisionModelId = T2IParamTypes.Register<string>(
             new T2IParamType(
                 Name: "MP Decision Model ID",
-                Description: "Choose an OpenRouter decision model for this generation or use the default from MagicPrompt Settings.",
+                Description: "Choose an OpenRouter decision model for this generation "
+                    + "or use the default from MagicPrompt Settings.",
                 Default: "",
                 IgnoreIf: "",
                 Group: paramGroup,
@@ -203,7 +217,8 @@ public class MagicPromptExtension : Extension
         _paramDecisionQuestion = T2IParamTypes.Register<string>(
             new T2IParamType(
                 Name: "MP Decision Question",
-                Description: "Choose one saved question to run with MP Decision Checks, or use the default questions selected in MagicPrompt Settings.",
+                Description: "Choose one saved question to run with MP Decision Checks, "
+                    + "or use the default questions selected in MagicPrompt Settings.",
                 Default: "",
                 IgnoreIf: "",
                 Group: paramGroup,

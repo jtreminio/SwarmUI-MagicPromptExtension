@@ -26,7 +26,7 @@ internal static class DecisionCacheChecks
         {
             Program.DataDir = temporary.FullName;
             Program.Sessions = new SessionHandler();
-            JObject config = DecisionEvaluator.NormalizeSettings(
+            DecisionSettings config = DecisionEvaluator.NormalizeSettings(
                 JObject.Parse(
                     """
                     {"model":"typesafe/test","questions":[
@@ -41,7 +41,7 @@ internal static class DecisionCacheChecks
                 new JObject
                 {
                     ["backend"] = "openaiapi",
-                    ["decisions"] = config,
+                    ["decisions"] = JObject.FromObject(config),
                     ["instructions"] = new JObject { ["prompt"] = "instructions" },
                     ["backends"] = new JObject
                     {
@@ -59,6 +59,8 @@ internal static class DecisionCacheChecks
                 "",
                 Endpoint
             );
+            CheckSelectionSnapshot();
+            CheckResponseSnapshot();
             await CheckBatchReplay(selection);
             CheckIdentityAndRecovery(selection);
             await CheckConcurrentReplay(selection);
@@ -69,7 +71,9 @@ internal static class DecisionCacheChecks
             }
 
             Console.WriteLine(
-                "Decision cache checks passed: ten seeds replay six prompts/four skips, invalidation, isolation, recovery, cancellation, eviction, concurrent reuse and clearing during active requests."
+                "Decision cache checks passed: ten seeds replay six prompts/four skips, "
+                    + "invalidation, isolation, recovery, cancellation, eviction, concurrent "
+                    + "reuse and clearing during active requests."
             );
         }
         finally
@@ -79,6 +83,70 @@ internal static class DecisionCacheChecks
             Program.DataDir = previousData;
             temporary.Delete(recursive: true);
         }
+    }
+
+    private static void CheckSelectionSnapshot()
+    {
+        string[] options = ["Yes", "No"];
+        DecisionQuestion[] questions =
+        [
+            new("choice", "Choice", "Which?", "choice", options, true, "Yes"),
+        ];
+        DecisionEvaluator.Selection selection = new("evaluator", questions);
+        DecisionEvaluator.Selection copy = selection with
+        {
+            Questions = [questions[0] with { SkipIf = "" }],
+        };
+        string identity = selection.CacheIdentity;
+        options[0] = "Maybe";
+        questions[0] = copy.Questions[0];
+
+        Check(
+            selection.Questions[0].Options[0] == "Yes"
+                && selection.CacheIdentity == identity
+                && selection.HasSkipRules
+                && selection.SkipQuestionCount == 1
+                && !copy.HasSkipRules
+                && copy.SkipQuestionCount == 0,
+            "Decision selections must snapshot their inputs and reflect rule changes when copied."
+        );
+    }
+
+    private static void CheckResponseSnapshot()
+    {
+        JObject usage = new() { ["details"] = new JObject { ["tokens"] = 3 } };
+        string[] options = ["Yes", "No"];
+        double[] probabilities = [0.75, 0.25];
+        JValue inputTokens = new(3);
+        DecisionRecord record = new()
+        {
+            Source = new("evidence", "provider", "requested", "model", null, null, usage, 0, ""),
+            Definition = new("choice", "Which?", "choice", options, "Choice"),
+            Result = new(
+                new DecisionAnswer.Choice("Yes"),
+                "evaluator",
+                probabilities,
+                Source: new("provider", "requested", "model", null, null, usage),
+                Metrics: new(inputTokens, null, null)
+            ),
+            Status = "ok",
+        };
+        string expected = JObject.FromObject(record with { TagIndex = 7 }).ToString();
+        PromptCache.Response response = new("prompt", [record]);
+        usage["details"]["tokens"] = 5;
+        options[0] = "Maybe";
+        probabilities[0] = 1;
+        inputTokens.Value = 5;
+
+        DecisionRecord replay = response.DecisionsForTag(7)[0];
+        Check(JObject.FromObject(replay).ToString() == expected, "Cache inputs must be copied.");
+        replay.Source.Usage["details"]["tokens"] = 11;
+        replay.EvaluatorSource.Usage["details"]["tokens"] = 11;
+        ((JValue)replay.Metrics.InputTokens).Value = 11;
+        Check(
+            JObject.FromObject(response.DecisionsForTag(7)[0]).ToString() == expected,
+            "Replaying a decision must supply independent metadata."
+        );
     }
 
     private static PromptCache.Response Fetch(
@@ -107,7 +175,7 @@ internal static class DecisionCacheChecks
     private static PromptCache.Response Evaluate(
         long seed,
         DecisionEvaluator.Selection selection,
-        Func<JObject, CancellationToken, Task<JObject>> evaluate,
+        Func<DecisionRequest, CancellationToken, Task<DecisionResult>> evaluate,
         CancellationToken token = default
     )
     {
@@ -121,14 +189,16 @@ internal static class DecisionCacheChecks
             ),
             ["usage"] = new JObject { ["cost"] = 0.002 },
         }.ToString();
-        JObject fetched = new() { ["response"] = text };
-        DecisionEvaluator.CaptureSource(fetched, json, Endpoint, "openrouter", Model, 10);
+        ChatResult fetched = ChatResult.Succeeded(
+            text,
+            decisionSource: DecisionEvaluator.CaptureSource(json, Endpoint, "openrouter", Model, 10)
+        );
         ModelStats.CompleteAttempt(ModelStats.BeginAttempt("openrouter", Model), 10, fetched, json);
         return DecisionEvaluator.CheckResponse(text, fetched, selection, evaluate, token);
     }
 
-    private static Task<JObject> Answer(bool skip) =>
-        Task.FromResult(new JObject { ["answer"] = skip, ["evaluator_model"] = "typesafe/test" });
+    private static Task<DecisionResult> Answer(bool skip) =>
+        Task.FromResult(new DecisionResult(new DecisionAnswer.YesNo(skip), "typesafe/test"));
 
     private static T2IParamInput TaggedInput(
         long seed,
@@ -195,7 +265,8 @@ internal static class DecisionCacheChecks
             "The first batch must record ten completions, ten decisions and four skips."
         );
 
-        // Exercise the actual handler against the cached entries. Any accidental miss targets a reserved .invalid host.
+        // Exercise the actual handler against the cached entries. Any accidental miss targets a
+        // reserved .invalid host.
         PromptHandler handler = new(
             cache,
             Param<bool>("mpusecache"),
@@ -301,7 +372,8 @@ internal static class DecisionCacheChecks
                                 ? "unchecked prompt-51 prompt-51"
                                 : "unchecked prompt-51 unchecked"
                         ),
-                    "Each tag must use its effective decision mode when looking up identical prompt text."
+                    "Each tag must use its effective decision mode when looking up identical "
+                        + "prompt text."
                 );
             }
         }
@@ -327,7 +399,8 @@ internal static class DecisionCacheChecks
         var previousRefresh = Program.ModelRefreshEvent;
         try
         {
-            // Accepted slots reach backend selection and time out immediately. Skipped slots bypass it.
+            // Accepted slots reach backend selection and time out immediately. Skipped slots bypass
+            // it.
             Program.Backends = new BackendHandler();
             for (long seed = 1; seed <= 8; seed++)
             {
@@ -419,28 +492,29 @@ internal static class DecisionCacheChecks
             first.Text == repeat.Text && providers == 1,
             "The same request must replay its response."
         );
-        JObject[] metadata = repeat.DecisionsForTag(7);
+        DecisionRecord[] replay = repeat.DecisionsForTag(7);
+        JObject[] metadata = replay.Select(record => JObject.FromObject(record)).ToArray();
         Check(
             (int)metadata[0]["tag_index"] == 7 && (bool)metadata[0]["generation_skipped"],
             "Replay must use the current tag index."
         );
         metadata[0]["decision"]["title"] = "mutated";
         Check(
-            (string)first.DecisionsForTag(0)[0]["decision"]["title"] == "Refusal",
+            first.DecisionsForTag(0)[0].Definition.Title == "Refusal",
             "Callers must not mutate cached records."
         );
 
         foreach (string field in new[] { "model", "question", "skipIf", "options", "title" })
         {
-            JObject question = (JObject)selection.Questions[0].DeepClone();
-            if (field == "options")
+            DecisionQuestion question = selection.Questions[0];
+            question = field switch
             {
-                question[field] = new JArray("No", "Yes");
-            }
-            else if (field != "model")
-            {
-                question[field] = field == "skipIf" ? "no" : "changed";
-            }
+                "options" => question with { Options = ["No", "Yes"] },
+                "question" => question with { Question = "changed" },
+                "title" => question with { Title = "changed" },
+                "skipIf" => question with { SkipIf = "no" },
+                _ => question,
+            };
 
             DecisionEvaluator.Selection changed = new(
                 field == "model" ? "typesafe/other" : selection.Evaluator,
@@ -455,7 +529,7 @@ internal static class DecisionCacheChecks
             if (field == "skipIf")
             {
                 Check(
-                    !result.DecisionsForTag(0)[0].ContainsKey("generation_skipped"),
+                    result.DecisionsForTag(0)[0].GenerationSkipped == null,
                     "A changed rule must not replay the old skip."
                 );
             }
@@ -474,7 +548,7 @@ internal static class DecisionCacheChecks
                     (_, _) =>
                     {
                         failedCalls++;
-                        return Task.FromException<JObject>(
+                        return Task.FromException<DecisionResult>(
                             new InvalidOperationException("fixture unavailable")
                         );
                     }
@@ -483,12 +557,13 @@ internal static class DecisionCacheChecks
         Check(
             !failed.Cacheable
                 && failedCalls == 1
-                && (string)failed.DecisionsForTag(0)[0]["status"] == "error",
-            "Evaluator errors must preserve usable prompt text and error metadata without caching acceptance."
+                && failed.DecisionsForTag(0)[0].Status == "error",
+            "Evaluator errors must preserve usable prompt text and error metadata without caching "
+                + "acceptance."
         );
         PromptCache.Response recovered = Fetch(failures, selection, 42, () => Create(selection));
         Check(
-            (bool)recovered.DecisionsForTag(0)[0]["generation_skipped"],
+            recovered.DecisionsForTag(0)[0].GenerationSkipped == true,
             "A repeated request must retry a failed evaluator."
         );
 
@@ -564,8 +639,7 @@ internal static class DecisionCacheChecks
             "A plain cached response must not bypass required decisions."
         );
 
-        JObject observationalQuestion = (JObject)selection.Questions[0].DeepClone();
-        observationalQuestion["skipIf"] = "";
+        DecisionQuestion observationalQuestion = selection.Questions[0] with { SkipIf = "" };
         DecisionEvaluator.Selection observational = new(
             selection.Evaluator,
             [observationalQuestion]
@@ -588,7 +662,7 @@ internal static class DecisionCacheChecks
             providers == beforeObservation
                 && observed.Text == reused.Text
                 && reused.DecisionsForTag(0).Length == 1
-                && (bool)reused.DecisionsForTag(0)[0]["answer"],
+                && reused.DecisionsForTag(0)[0].Result.Answer is DecisionAnswer.YesNo { Value: true },
             "Decision checks without Skip If must replay their answers with broad cache reuse."
         );
         Fetch(observations, observational, 43, () => Create(observational), useCache: false);
@@ -709,9 +783,10 @@ internal static class DecisionCacheChecks
         Check(
             calls == (clearWhilePending ? 2 : 1)
                 && results.All(result =>
-                    result != null && (bool)result.DecisionsForTag(0)[0]["generation_skipped"]
+                    result != null && result.DecisionsForTag(0)[0].GenerationSkipped == true
                 ),
-            "Concurrent callers must share one completed response/decision and both replay its skip."
+            "Concurrent callers must share one completed response/decision and both replay its "
+                + "skip."
         );
         if (clearWhilePending)
         {

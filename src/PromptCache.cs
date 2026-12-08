@@ -18,41 +18,83 @@ public class PromptCache
     private readonly int _maxSize;
     private const int DefaultTimeoutMs = 90_000;
 
-    /// <summary>Maximum number of LLM calls made for one cache key while callers are actively contending for it.
-    /// The count resets once every caller for that key has finished, so a later batch starts fresh.</summary>
+    /// <summary>
+    /// Maximum number of LLM calls made for one cache key while callers are contending for it.
+    /// The count resets once every caller for that key has finished, so a later batch starts fresh.
+    /// </summary>
     private const int MaxAttempts = 2;
 
-    /// <summary>Outcome handed from the thread that owned an attempt to the threads waiting on it.
-    /// A null <see cref="Value"/> means the attempt failed and <see cref="Error"/> explains why.</summary>
+    /// <summary>
+    /// Outcome handed from the thread that owned an attempt to the threads waiting on it.
+    /// A null <see cref="Value"/> means the attempt failed and <see cref="Error"/> explains why.
+    /// </summary>
     private sealed record PendingResult(Response Value, string Error);
 
-    /// <summary>A response and its completed decision records are published as one cache entry.</summary>
+    /// <summary>
+    /// A response and its completed decision records are published as one cache entry.
+    /// </summary>
     internal sealed class Response
     {
         internal string Text { get; }
-        private readonly JArray _decisions;
+        private readonly DecisionRecord[] _decisions;
         internal bool Cacheable =>
-            _decisions.All(record => (string)record["status"] is not ("error" or "cancelled"));
+            _decisions.All(record => record.Status is not ("error" or "cancelled"));
 
-        internal Response(string text, IEnumerable<JObject> decisions = null)
+        internal Response(string text, IEnumerable<DecisionRecord> decisions = null)
         {
             Text = text;
-            _decisions = new JArray((decisions ?? []).Select(record => record.DeepClone()));
+            _decisions = (decisions ?? [])
+                .Select(record => Snapshot(record, record.TagIndex))
+                .ToArray();
         }
 
-        internal JObject[] DecisionsForTag(int tagIndex) =>
-            _decisions
-                .OfType<JObject>()
-                .Select(record =>
-                {
-                    JObject copy = (JObject)record.DeepClone();
-                    copy["tag_index"] = tagIndex;
-                    return copy;
-                })
-                .ToArray();
+        internal DecisionRecord[] DecisionsForTag(int tagIndex) =>
+            _decisions.Select(record => Snapshot(record, tagIndex)).ToArray();
+
+        private static DecisionRecord Snapshot(DecisionRecord record, int tagIndex) =>
+            record with
+            {
+                TagIndex = tagIndex,
+                Source = record.Source is { } source
+                    ? source with
+                    {
+                        RoutedProvider = source.RoutedProvider?.DeepClone(),
+                        ProviderRequestId = source.ProviderRequestId?.DeepClone(),
+                        Usage = (JObject)source.Usage?.DeepClone(),
+                    }
+                    : null,
+                Definition = record.Definition is { } definition
+                    ? definition with { Options = definition.Options?.ToArray() }
+                    : null,
+                Result = record.Result is { } result ? Snapshot(result) : null,
+            };
+
+        private static DecisionResult Snapshot(DecisionResult result) =>
+            result with
+            {
+                Probabilities = result.Probabilities?.ToArray(),
+                Source = result.Source is { } source
+                    ? source with
+                    {
+                        RoutedProvider = source.RoutedProvider?.DeepClone(),
+                        ProviderRequestId = source.ProviderRequestId?.DeepClone(),
+                        Usage = source.Usage?.DeepClone(),
+                    }
+                    : null,
+                Metrics = result.Metrics is { } metrics
+                    ? metrics with
+                    {
+                        InputTokens = metrics.InputTokens?.DeepClone(),
+                        GeneratedTokens = metrics.GeneratedTokens?.DeepClone(),
+                        Cost = metrics.Cost?.DeepClone(),
+                    }
+                    : null,
+            };
     }
 
-    /// <summary>A null seed represents normal cache mode, which reuses responses across image seeds.</summary>
+    /// <summary>
+    /// A null seed represents normal cache mode, which reuses responses across image seeds.
+    /// </summary>
     private readonly record struct CacheKey(
         string Prompt,
         string Instructions,
@@ -76,9 +118,9 @@ public class PromptCache
     /// Handles request deduplication - if another thread is already fetching the same key,
     /// this thread will wait for that result instead of making a duplicate request.
     /// If the in-flight request fails, the waiting threads do not all fail with it: one of them
-    /// takes over and retries (still only one request in flight at a time), up to <see cref="MaxAttempts"/>
-    /// calls total for the key. Returns null once the attempts are exhausted, with <paramref name="error"/>
-    /// describing the last failure.
+    /// takes over and retries, up to <see cref="MaxAttempts"/> calls total for the key.
+    /// Returns null once the attempts are exhausted, with <paramref name="error"/> describing
+    /// the last failure.
     /// </summary>
     public string GetOrCreate(
         string prompt,
@@ -132,8 +174,8 @@ public class PromptCache
     }
 
     /// <summary>
-    /// Gets a cached result using either normal matching (any image seed) or strict matching (same image seed),
-    /// or creates and caches a new result.
+    /// Gets or creates a cached result using normal matching (any image seed) or strict matching
+    /// (same image seed).
     /// </summary>
     public string GetOrCreate(
         string prompt,
@@ -224,21 +266,24 @@ public class PromptCache
                     if (_pendingRequests.TryGetValue(cacheKey, out var existingTcs))
                     {
                         Logs.Debug(
-                            "MagicPromptExtension.PromptCache: another thread is already fetching this prompt, waiting..."
+                            "MagicPromptExtension.PromptCache: another thread is already fetching "
+                                + "this prompt, waiting..."
                         );
                         pendingTcs = existingTcs;
                     }
                     else if (_attemptCounts.GetValueOrDefault(cacheKey) >= MaxAttempts)
                     {
                         Logs.Debug(
-                            $"MagicPromptExtension.PromptCache: giving up, {MaxAttempts} attempts already failed for this prompt"
+                            $"MagicPromptExtension.PromptCache: giving up, {MaxAttempts} attempts "
+                                + "already failed for this prompt"
                         );
                         error ??= $"LLM request failed {MaxAttempts} times";
                         return null;
                     }
                     else
                     {
-                        // We are the owner of this attempt - create a TaskCompletionSource for other threads to wait on
+                        // We are the owner of this attempt - create a TaskCompletionSource for
+                        // other threads to wait on
                         _attemptCounts[cacheKey] = _attemptCounts.GetValueOrDefault(cacheKey) + 1;
                         _pendingRequests[cacheKey] = new TaskCompletionSource<PendingResult>();
                     }
@@ -265,7 +310,8 @@ public class PromptCache
                         return null;
                     }
 
-                    // The owner failed - loop back to either retry ourselves or wait on whoever got there first
+                    // The owner failed - loop back to either retry ourselves or wait on whoever got
+                    // there first
                     continue;
                 }
 
@@ -348,7 +394,8 @@ public class PromptCache
                 }
                 else
                 {
-                    // Last caller for this key is done - forget the failed attempts so a later batch starts fresh
+                    // Last caller for this key is done - forget the failed attempts so a later
+                    // batch starts fresh
                     _activeCallers.Remove(cacheKey);
                     _attemptCounts.Remove(cacheKey);
                 }
@@ -409,7 +456,8 @@ public class PromptCache
 
         Logs.Debug(
             key.Seed.HasValue
-                ? "MagicPromptExtension.PromptCache: strict cache hit (prompt, seed, and model matched)"
+                ? "MagicPromptExtension.PromptCache: strict cache hit (prompt, seed, and model "
+                    + "matched)"
                 : "MagicPromptExtension.PromptCache: cache hit"
         );
         if (_cacheNodes.TryGetValue(key, out var node))
@@ -462,8 +510,11 @@ public class PromptCache
         _pendingRequests.Remove(key);
     }
 
-    /// <summary>Waits on an in-flight attempt owned by another thread. Returns the value on success, or null on
-    /// failure with <paramref name="retryable"/> set when it is worth looping back for another attempt.</summary>
+    /// <summary>
+    /// Waits on an in-flight attempt owned by another thread. Returns the value on success.
+    /// On failure, it returns null and sets <paramref name="retryable"/> if another attempt may
+    /// succeed.
+    /// </summary>
     private static Response WaitForPendingRequest(
         TaskCompletionSource<PendingResult> tcs,
         int timeoutMs,
@@ -481,7 +532,8 @@ public class PromptCache
             if (!tcs.Task.Wait(timeoutMs, cancellationToken))
             {
                 Logs.Warning(
-                    $"MagicPromptExtension.PromptCache: timeout after {timeoutMs}ms waiting for pending request"
+                    $"MagicPromptExtension.PromptCache: timeout after {timeoutMs}ms waiting for "
+                        + "pending request"
                 );
                 error = $"Timed out after {timeoutMs}ms waiting on an in-flight LLM request";
                 return null;
@@ -493,7 +545,8 @@ public class PromptCache
             if (result?.Value == null)
             {
                 Logs.Debug(
-                    "MagicPromptExtension.PromptCache: waited for owner request, but it failed - retrying if attempts remain"
+                    "MagicPromptExtension.PromptCache: waited for owner request, but it failed - "
+                        + "retrying if attempts remain"
                 );
                 error = result?.Error;
                 retryable = true;
@@ -501,7 +554,8 @@ public class PromptCache
             }
 
             Logs.Debug(
-                $"MagicPromptExtension.PromptCache: waited {stopwatch.ElapsedMilliseconds}ms for owner request"
+                $"MagicPromptExtension.PromptCache: waited {stopwatch.ElapsedMilliseconds}ms for "
+                    + "owner request"
             );
             return result.Value;
         }

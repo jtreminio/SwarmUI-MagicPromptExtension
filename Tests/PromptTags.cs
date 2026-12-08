@@ -1,5 +1,6 @@
 using System.Reflection;
 using MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
@@ -224,7 +225,8 @@ internal static class PromptTagChecks
             groups: "\"a;b\";\"none\""
         );
         const string chained =
-            "<mpprompt:A><mpprompt|group=visual;print=false:<mpresponse[0]>B><mpprompt:skip><mpprompt|group=audio:<mpresponse:1>C>";
+            "<mpprompt:A><mpprompt|group=visual;print=false:<mpresponse[0]>B><mpprompt:skip>"
+                + "<mpprompt|group=audio:<mpresponse:1>C>";
         Check(chained, "AABC", groups: "audio");
         Check(grouped + " <mpresponse[2]>", "B", groups: "audio");
         Check(
@@ -287,8 +289,10 @@ internal static class PromptTagChecks
         Check("<mpprompt:>:( <8)> / <mporiginal>", ">:( <8) / >:( <8)");
         Check("left\r\n\r\n<mpprompt:answer>\r\n\r\nright", "left\r\nanswer\r\nright");
         Check(
-            @"<mpprompt:literal \<mpresponse:1\> and \<mporiginal\>> / <mpresponse:0> / <mporiginal> / <mpprompt:other>",
-            "literal <mpresponse:1> and <mporiginal> / literal <mpresponse:1> and <mporiginal> / literal <mpresponse:1> and <mporiginal> / other"
+            @"<mpprompt:literal \<mpresponse:1\> and \<mporiginal\>> / <mpresponse:0> / <mporiginal> / "
+                + @"<mpprompt:other>",
+            "literal <mpresponse:1> and <mporiginal> / literal <mpresponse:1> and <mporiginal> / literal "
+                + "<mpresponse:1> and <mporiginal> / other"
         );
         Check("<mpprompt:>:( <8)>", ">:( <8)", disabled: false);
         Check("<mpprompt:>:( <8)>", "happy hat", filter: "\">:(=happy\"\n\"<8)=hat\"");
@@ -311,13 +315,15 @@ internal static class PromptTagChecks
         Check("<setvar[face,false]:<testface>> <mpprompt:<var:face>>", ">:( <8)");
 
         Check(
-            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:<var:mplength>> / <mpprompt[; mplength=300]:<var:mplength>> / <mpprompt:<var:mplength>> / <var:mplength>",
+            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:<var:mplength>> / <mpprompt[; "
+                + "mplength=300]:<var:mplength>> / <mpprompt:<var:mplength>> / <var:mplength>",
             "100 / 300 / 50 / 50"
         );
         Check("<mpprompt[; mplength=100]:<repeat[2]:<var:mplength>>>", "100 100");
         Check("<repeat[2]:<mpprompt[; mplength=100]:<var:mplength>>>", "100 100");
         Check(
-            "<mpprompt[Describe; mplength=100]|model=random;print=false:<var:mplength>><mpprompt[; mplength=300]:<mpresponse:0> / <var:mplength>>",
+            "<mpprompt[Describe; mplength=100]|model=random;print=false:<var:mplength>><mpprompt[; "
+                + "mplength=300]:<mpresponse:0> / <var:mplength>>",
             "100 / 300"
         );
         Check(
@@ -332,7 +338,8 @@ internal static class PromptTagChecks
         Check("<mpprompt[; tone=forest]|\"forest=woodland\":<var:tone>>", "woodland");
         Check("<mpprompt[; tone=forest]:<var:tone>>", "forest", disabled: false);
         var scopedMetadata = Check(
-            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:<setvar[mplength,false]:200><var:mplength>><mpprompt:<var:mplength>><var:mplength>",
+            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:"
+                + "<setvar[mplength,false]:200><var:mplength>><mpprompt:<var:mplength>><var:mplength>",
             "2005050"
         );
         Equal(
@@ -364,7 +371,8 @@ internal static class PromptTagChecks
         var scopedInput = new T2IParamInput(null);
         scopedInput.Set(
             T2IParamTypes.Prompt,
-            "<setvar[mplength,false]:50><setvar[tone,false]:global><mpprompt[; mplength=100]:<var:mplength>><mpprompt[; mplength=300]:<var:mplength>><mpprompt:<var:mplength>>"
+            "<setvar[mplength,false]:50><setvar[tone,false]:global><mpprompt[; mplength=100]:<var:mplength>>"
+                + "<mpprompt[; mplength=300]:<var:mplength>><mpprompt:<var:mplength>>"
         );
         PromptHandler.NormalizeInlinePostFilters(scopedInput);
         scopedInput.PreparsePromptLikes();
@@ -413,7 +421,7 @@ internal static class PromptTagChecks
                 Equal(
                     $"Write {lengths[i]} words, global tone.",
                     InstructionResolver.ResolveContent(
-                        instructionFixture,
+                        new InstructionSettingsView(instructionFixture),
                         key,
                         scopedInput,
                         variables
@@ -472,7 +480,8 @@ internal static class PromptTagChecks
         var cachedInput = new T2IParamInput(null);
         cachedInput.Set(
             T2IParamTypes.Prompt,
-            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:subject> / <mpprompt[; mplength=300]:subject> / <mpprompt:subject>"
+            "<setvar[mplength,false]:50><mpprompt[; mplength=100]:subject> / <mpprompt[; "
+                + "mplength=300]:subject> / <mpprompt:subject>"
         );
         cachedInput.Set(model, "test-model");
         cachedInput.Set(instructions, "Write <var:mplength> words.");
@@ -652,11 +661,13 @@ internal static class PromptTagChecks
             "expanded, uncensor; text >:( <8) / 300"
         );
         Check(
-            "<setvar[foo,false]:global><mpprompt[;uncensor=<var:foo>,mplength=300]:<var:uncensor> / <var:mplength>> / <var:foo>",
+            "<setvar[foo,false]:global><mpprompt[;uncensor=<var:foo>,mplength=300]:<var:uncensor> / "
+                + "<var:mplength>> / <var:foo>",
             "global / 300 / global"
         );
         Check(
-            "<setvar[foo,false]:global><mpprompt[;foo=local,copy=<var:foo>]:<var:copy>> / <mpprompt[;copy=<var:foo>]:<var:copy>> / <var:foo>",
+            "<setvar[foo,false]:global><mpprompt[;foo=local,copy=<var:foo>]:<var:copy>> / "
+                + "<mpprompt[;copy=<var:foo>]:<var:copy>> / <var:foo>",
             "local / global / global"
         );
         Check(

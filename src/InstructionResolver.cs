@@ -1,6 +1,6 @@
 using FreneticUtilities.FreneticExtensions;
 using MagicPromptExtension.WebAPI;
-using Newtonsoft.Json.Linq;
+using MagicPromptExtension.WebAPI.Models;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 
@@ -25,7 +25,7 @@ public static class InstructionResolver
     }
 
     internal static string Resolve(
-        JToken instructionsObj,
+        InstructionSettingsView instructions,
         T2IParamInput userInput,
         string instructionId,
         T2IRegisteredParam<string> paramInstructions,
@@ -35,20 +35,21 @@ public static class InstructionResolver
         var instructionKey = GetInstructionKey(userInput, instructionId, paramInstructions);
 
         Logs.Debug(
-            $"MagicPromptExtension.InstructionResolver: instructionId='{instructionId ?? "(null)"}', using='{instructionKey}'"
+            $"MagicPromptExtension.InstructionResolver: instructionId='{instructionId ?? "(null)"}', "
+                + $"using='{instructionKey}'"
         );
 
-        return ResolveContent(instructionsObj, instructionKey, userInput, variables);
+        return ResolveContent(instructions, instructionKey, userInput, variables);
     }
 
     internal static string ResolveContent(
-        JToken instructionsObj,
+        InstructionSettingsView instructions,
         string instructionKey,
         T2IParamInput userInput,
         IReadOnlyDictionary<string, string> variables = null
     )
     {
-        if (instructionsObj == null)
+        if (instructions == null)
         {
             return SubstituteVariables(instructionKey, userInput, variables);
         }
@@ -56,17 +57,17 @@ public static class InstructionResolver
         if (string.IsNullOrWhiteSpace(instructionKey))
         {
             return SubstituteVariables(
-                GetDefaultInstruction(instructionsObj),
+                GetDefaultInstruction(instructions),
                 userInput,
                 variables
             );
         }
 
         var content =
-            TryGetCustomInstructionByKey(instructionsObj, instructionKey)
-            ?? TryGetCustomInstructionByTitle(instructionsObj, instructionKey)
-            ?? TryGetBaseInstruction(instructionsObj, instructionKey)
-            ?? GetDefaultInstruction(instructionsObj);
+            TryGetCustomInstructionByKey(instructions, instructionKey)
+            ?? TryGetCustomInstructionByTitle(instructions, instructionKey)
+            ?? TryGetBaseInstruction(instructions, instructionKey)
+            ?? GetDefaultInstruction(instructions);
         return SubstituteVariables(content, userInput, variables);
     }
 
@@ -112,7 +113,8 @@ public static class InstructionResolver
                 if (variables.TryGetValue(varName, out string value))
                 {
                     Logs.Debug(
-                        $"MagicPromptExtension.InstructionResolver: substituted <var:{varName}> ({value?.Length ?? 0} chars)"
+                        $"MagicPromptExtension.InstructionResolver: substituted <var:{varName}> "
+                            + $"({value?.Length ?? 0} chars)"
                     );
                     return value;
                 }
@@ -138,82 +140,61 @@ public static class InstructionResolver
             : userInput.Get(paramInstructions);
     }
 
-    private static JToken GetInstructionsObject()
-    {
-        var sessionSettings = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
+    private static InstructionSettingsView GetInstructionsObject() =>
+        SessionSettings.ReadMagicPromptSettings().View?.Instructions;
 
-        if (sessionSettings?["success"]?.Value<bool>() != true)
-        {
-            return null;
-        }
-
-        return sessionSettings["settings"]?["instructions"];
-    }
-
-    private static string GetDefaultInstruction(JToken instructionsObj)
+    private static string GetDefaultInstruction(InstructionSettingsView instructions)
     {
         Logs.Debug(
             "MagicPromptExtension.InstructionResolver: using default \"prompt\" instruction"
         );
-        return instructionsObj["prompt"]?.ToString();
+        return instructions.Prompt;
     }
 
-    private static string TryGetCustomInstructionByKey(JToken instructionsObj, string key)
+    private static string TryGetCustomInstructionByKey(
+        InstructionSettingsView instructions,
+        string key
+    )
     {
-        var customContent = instructionsObj["custom"]?[key]?["content"]?.ToString();
-        if (string.IsNullOrWhiteSpace(customContent))
+        CustomInstruction instruction = instructions.FindCustom(key);
+        if (string.IsNullOrWhiteSpace(instruction?.Content))
         {
             return null;
         }
 
-        var title = instructionsObj["custom"]?[key]?["title"]?.ToString();
         Logs.Debug(
-            $"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by key)"
+            "MagicPromptExtension.InstructionResolver: using custom instruction "
+                + $"\"{instruction.Title}\" (matched by key)"
         );
-        return customContent;
+        return instruction.Content;
     }
 
     private static string TryGetCustomInstructionByTitle(
-        JToken instructionsObj,
+        InstructionSettingsView instructions,
         string titleToMatch
     )
     {
-        if (instructionsObj["custom"] is not JObject customObj)
+        foreach (CustomInstruction instruction in instructions.CustomInstructions)
         {
-            return null;
-        }
-
-        foreach (var prop in customObj.Properties())
-        {
-            var title = prop.Value?["title"]?.ToString();
-            if (string.IsNullOrEmpty(title))
-            {
-                continue;
-            }
-
-            if (!string.Equals(title, titleToMatch, StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            var content = prop.Value?["content"]?.ToString();
-            if (string.IsNullOrWhiteSpace(content))
+            if (!string.Equals(instruction.Title, titleToMatch, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(instruction.Content))
             {
                 continue;
             }
 
             Logs.Debug(
-                $"MagicPromptExtension.InstructionResolver: using custom instruction \"{title}\" (matched by title)"
+                "MagicPromptExtension.InstructionResolver: using custom instruction "
+                    + $"\"{instruction.Title}\" (matched by title)"
             );
-            return content;
+            return instruction.Content;
         }
 
         return null;
     }
 
-    private static string TryGetBaseInstruction(JToken instructionsObj, string key)
+    private static string TryGetBaseInstruction(InstructionSettingsView instructions, string key)
     {
-        var baseContent = instructionsObj[key]?.ToString();
+        string baseContent = instructions.GetText(key);
         if (string.IsNullOrWhiteSpace(baseContent))
         {
             return null;

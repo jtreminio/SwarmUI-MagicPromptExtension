@@ -1,3 +1,4 @@
+using MagicPromptExtension.WebAPI;
 using Newtonsoft.Json.Linq;
 
 namespace MagicPromptExtension.Tests;
@@ -7,7 +8,9 @@ internal static class PromptInspectorChecks
     public static void Run()
     {
         string prompt =
-            "<Subject 1>\n<setvar[cast,false]:<Subject 1> in <Picture 1>>\n<mpprompt[MiniMax REF2VA]:<comment:aa> CAST: <var:cast> KEEP <Subject 1> in frame\nIDEA: <var:prompt>\n>";
+            "<Subject 1>\n<setvar[cast,false]:<Subject 1> in <Picture 1>>\n"
+            + "<mpprompt[MiniMax REF2VA]:<comment:aa> CAST: <var:cast> KEEP <Subject 1> in frame\n"
+            + "IDEA: <var:prompt>\n>";
         void Check(bool success, string message)
         {
             if (!success)
@@ -15,14 +18,26 @@ internal static class PromptInspectorChecks
                 throw new Exception("Inspector: " + message);
             }
         }
-        JObject result = PromptInspector.Inspect(prompt);
-        Check(result["issues"].Count() == 1, "early close and stray final delimiter");
-        var boundary = result["issues"][0];
+        PromptInspector.Result result = PromptInspector.Inspect(prompt);
+        Check(result.Issues.Count == 1, "early close and stray final delimiter");
+        PromptInspector.InspectionIssue boundary = result.Issues[0];
         Check(
-            prompt[(int)boundary["start"]..(int)boundary["end"]] == ">"
-                && (int)boundary["opener"] == prompt.IndexOf("<mpprompt")
-                && (int)boundary["related"]["start"] == prompt.Length - 1,
+            prompt[boundary.Start..boundary.End] == ">"
+                && boundary.Opener == prompt.IndexOf("<mpprompt")
+                && boundary.Related.Start == prompt.Length - 1,
             "group the verified fix with the exact delimiter"
+        );
+        JObject wireResult = MagicPromptAPI.InspectMagicPrompt(prompt).GetAwaiter().GetResult();
+        JToken wireText = wireResult["pieces"][0];
+        JToken wireBoundary = wireResult["issues"][0];
+        Check(
+            (bool)wireResult["success"]
+                && (string)wireText["name"] == "Text"
+                && wireText["body"] == null
+                && (int)wireBoundary["body"] == boundary.Body
+                && (int)wireBoundary["related"]["start"] == boundary.Related.Start
+                && wireBoundary["related"]["opener"] == null,
+            "keep omitted fields and nested ranges in the API response"
         );
         foreach (
             string ambiguous in new[]
@@ -33,40 +48,44 @@ internal static class PromptInspectorChecks
         )
         {
             Check(
-                PromptInspector.Inspect(ambiguous)["issues"][0]["related"] == null,
+                PromptInspector.Inspect(ambiguous).Issues[0].Related == null,
                 "do not guess a closing line"
             );
         }
 
         string indented = prompt[..^1] + "  >  \n";
-        var indentedClose = PromptInspector.Inspect(indented)["issues"][0]["related"];
+        PromptInspector.InspectionIssue indentedClose = PromptInspector
+            .Inspect(indented)
+            .Issues[0]
+            .Related;
         Check(
-            (int)indentedClose["start"] == indented.LastIndexOf('>'),
+            indentedClose.Start == indented.LastIndexOf('>'),
             "preserve whitespace around the proposed fix"
         );
-        JObject repaired = PromptInspector.Inspect(prompt + "</mpprompt>");
-        Check(!repaired["issues"].Any(), "explicit close keeps literal references");
-        var variable = repaired["pieces"]
-            .Single(p =>
-                (string)p["name"] == "var"
-                && prompt[(int)p["start"]..(int)p["end"]] == "<var:prompt>"
-            );
-        Check((int)variable["depth"] == 1, "variable in repaired prompt");
-        var header = PromptInspector.Inspect("<repeat[<var:count>]:<wc:folder/name>>");
+        PromptInspector.Result repaired = PromptInspector.Inspect(prompt + "</mpprompt>");
+        Check(!repaired.Issues.Any(), "explicit close keeps literal references");
+        PromptInspector.Piece variable = repaired.Pieces.Single(p =>
+            p.Name == "var" && prompt[p.Start..p.End] == "<var:prompt>"
+        );
+        Check(variable.Depth == 1, "variable in repaired prompt");
+        PromptInspector.Result header = PromptInspector.Inspect(
+            "<repeat[<var:count>]:<wc:folder/name>>"
+        );
         Check(
-            !header["issues"].Any()
-                && header["pieces"].Any(p => (string)p["name"] == "var" && (int)p["depth"] == 1),
+            !header.Issues.Any() && header.Pieces.Any(p => p.Name == "var" && p.Depth == 1),
             "nested header source range"
         );
-        var filters = PromptInspector.Inspect("""<mpprompt[Describe]|"\","<var:literal>":ok>""");
+        PromptInspector.Result filters = PromptInspector.Inspect(
+            """<mpprompt[Describe]|"\","<var:literal>":ok>"""
+        );
         Check(
-            !filters["issues"].Any() && !filters["pieces"].Any(p => (string)p["name"] == "var"),
+            !filters.Issues.Any() && !filters.Pieces.Any(p => p.Name == "var"),
             "filter text stays literal"
         );
-        var unfinished = PromptInspector.Inspect(
+        PromptInspector.Result unfinished = PromptInspector.Inspect(
             "<mpprompt:" + string.Concat(Enumerable.Repeat("<var:", 300))
         );
-        Check(unfinished["issues"].Count() == 301, "deeply nested incomplete paste");
+        Check(unfinished.Issues.Count == 301, "deeply nested incomplete paste");
         foreach (
             string valid in new[]
             {
@@ -81,7 +100,7 @@ internal static class PromptInspectorChecks
             }
         )
         {
-            Check(!PromptInspector.Inspect(valid)["issues"].Any(), valid);
+            Check(!PromptInspector.Inspect(valid).Issues.Any(), valid);
         }
 
         foreach (
@@ -99,7 +118,7 @@ internal static class PromptInspectorChecks
             }
         )
         {
-            Check(PromptInspector.Inspect(broken)["issues"].Any(), broken);
+            Check(PromptInspector.Inspect(broken).Issues.Any(), broken);
         }
     }
 }

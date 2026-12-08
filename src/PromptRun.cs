@@ -7,7 +7,9 @@ using SwarmUI.Utils;
 
 namespace MagicPromptExtension;
 
-/// <summary>The expanded tag occurrences for one generation, in their original response-index order.</summary>
+/// <summary>
+/// The expanded tag occurrences for one generation, in their original response-index order.
+/// </summary>
 internal sealed class PromptRun
 {
     // After Swarm expansion only the optional header token and the body remain.
@@ -207,7 +209,8 @@ internal sealed class PromptRun
                 }
 
                 Logs.Error(
-                    $"MagicPromptExtension.PromptHandler: <mpresponse:{index}> references future mpprompt (only {responseCount} responses available)"
+                    $"MagicPromptExtension.PromptHandler: <mpresponse:{index}> references future "
+                        + $"mpprompt (only {responseCount} responses available)"
                 );
                 return $"[ERROR: mpresponse:{index} not yet available]";
             }
@@ -300,7 +303,8 @@ internal sealed class PromptGroups
             if (!term.Success || term.Length == 0)
             {
                 throw new SwarmReadableErrorException(
-                    "MagicPrompt: invalid Only Groups filter. Separate names with commas or semicolons and close any quoted name."
+                    "MagicPrompt: invalid Only Groups filter. Separate names with commas or "
+                        + "semicolons and close any quoted name."
                 );
             }
 

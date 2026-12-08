@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net;
 using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using SwarmUI.Utils;
 
 namespace MagicPromptExtension.WebAPI;
@@ -815,25 +816,15 @@ public class ErrorHandlerImplementation : IErrorHandler
         }
         try
         {
-            dynamic json = JsonConvert.DeserializeObject<dynamic>(responseContent);
-            if (json != null)
+            // Providers may wrap the error twice, put it at the top level, or return plain text.
+            if (JToken.Parse(responseContent) is JObject body)
             {
-                // Try common error message paths
-                if (json.error?.message != null)
+                JObject error = body["error"] as JObject;
+                JToken message =
+                    error?["message"] ?? (error?["error"] as JObject)?["message"] ?? body["message"];
+                if (message is not null)
                 {
-                    return json.error.message.ToString();
-                }
-                else if (json.error?.error?.message != null)
-                {
-                    return json.error.error.message.ToString();
-                }
-                else if (json.message != null)
-                {
-                    return json.message.ToString();
-                }
-                else if (json.error != null && json.error is string)
-                {
-                    return json.error.ToString();
+                    return message.ToString();
                 }
             }
         }

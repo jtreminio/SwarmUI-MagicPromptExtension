@@ -116,7 +116,8 @@ internal static class PromptTagSyntax
             if (!header.Success || header.Index != opening.Index)
             {
                 throw new SwarmReadableErrorException(
-                    "MagicPrompt: invalid tag options. Close the bracket and any quoted value, then add ':' before the prompt."
+                    "MagicPrompt: invalid tag options. Close the bracket and any quoted value, "
+                        + "then add ':' before the prompt."
                 );
             }
             end = header.Index + header.Length;
@@ -227,7 +228,9 @@ internal static class PromptTagSyntax
             || prefix == "mporiginal";
     }
 
-    /// <summary>Index nested delimiters once for live inspection, including partially typed and unclosed tags.</summary>
+    /// <summary>
+    /// Index nested delimiters once for live inspection, including partially typed and unclosed tags.
+    /// </summary>
     internal static Dictionary<int, int> IndexNestedTagEnds(string prompt)
     {
         Dictionary<int, int> ends = new();
@@ -349,7 +352,9 @@ internal static class PromptTagSyntax
         return text;
     }
 
-    /// <summary>Expands a local assignment once, using the same literal-bracket protection as prompt content.</summary>
+    /// <summary>
+    /// Expands a local assignment once, using the same literal-bracket protection as prompt content.
+    /// </summary>
     internal static string ParseVariableValue(
         string text,
         T2IPromptHandling.PromptTagContext context

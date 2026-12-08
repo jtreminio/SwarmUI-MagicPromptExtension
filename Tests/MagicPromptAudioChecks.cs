@@ -1,6 +1,6 @@
 using System.Net;
-using System.Text.Json;
 using MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json.Linq;
 
 namespace MagicPromptExtension.Tests;
@@ -17,10 +17,8 @@ internal static class MagicPromptAudioChecks
                 Text = "Time the cuts.",
                 Audio = new("AQID", format),
             };
-            JObject body = JObject.Parse(
-                JsonSerializer.Serialize(
-                    BackendSchema.GetSchemaType("openrouter", content, "test/audio")
-                )
+            JObject body = JObject.FromObject(
+                BackendSchema.GetSchemaType("openrouter", content, "test/audio")
             );
             JToken expected = JArray.Parse(
                 $$$"""
@@ -60,29 +58,38 @@ internal static class MagicPromptAudioChecks
             );
         }
 
-        JObject localSettings = JObject.Parse(
-            """{"success":true,"settings":{"backend":"openaiapi"}}"""
+        SettingsResult localSettings = new(
+            true,
+            JObject.Parse("""{"backend":"openaiapi"}""")
         );
-        JObject local = await LLMAPICalls.MagicPromptPhoneHomeForGeneration(
-            Request(JObject.Parse("""{"data":"AQID","format":"wav"}""")),
+        ChatResult local = await LLMAPICalls.MagicPromptPhoneHomeForGeneration(
+            new(
+                new BackendSchema.MessageContent
+                {
+                    Text = "Time the cuts.",
+                    Audio = new("AQID", "wav"),
+                },
+                "test/audio"
+            ),
             null,
             CancellationToken.None,
             false,
             localSettings
         );
         Require(
-            local["success"]?.Value<bool>() == false
-                && local["error"]?.ToString().Contains("requires the OpenRouter backend") == true,
+            !local.Success && local.Error.Contains("requires the OpenRouter backend"),
             "Phone Home failed to reject audio with a local backend"
         );
 
-        JObject audioReply = MagicPromptAPI.CreateSuccessResponse("Dialogue", audioInputSent: true);
+        JObject audioReply = JObject.FromObject(
+            new MagicPromptResponse("Dialogue", AudioInputSent: true)
+        );
         Require(
             audioReply["audioInputSent"] is JValue { Type: JTokenType.Boolean, Value: true },
             "Successful audio responses must acknowledge the attached audio"
         );
         Require(
-            MagicPromptAPI.CreateSuccessResponse("Dialogue")["audioInputSent"] == null,
+            JObject.FromObject(new MagicPromptResponse("Dialogue"))["audioInputSent"] == null,
             "Text responses must omit the audio acknowledgement"
         );
 

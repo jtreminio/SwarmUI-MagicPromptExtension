@@ -1,10 +1,12 @@
 using System.Text.RegularExpressions;
-using Newtonsoft.Json.Linq;
+using Newtonsoft.Json;
 using SwarmUI.Utils;
 
 namespace MagicPromptExtension;
 
-/// <summary>Reports UTF-16 source ranges without running prompt processors or expanding user content.</summary>
+/// <summary>
+/// Reports UTF-16 source ranges without running prompt processors or expanding user content.
+/// </summary>
 internal static class PromptInspector
 {
     private static readonly Regex Name = new(@"\G<([a-zA-Z][\w-]*)", RegexOptions.Compiled);
@@ -14,12 +16,50 @@ internal static class PromptInspector
         RegexOptions.IgnoreCase
     );
 
-    private sealed record Frame(string Name, JObject Piece, int Close, int CloseLength);
+    internal sealed record Result(
+        [property: JsonProperty("success")] bool Success,
+        [property: JsonProperty("pieces")] IReadOnlyList<Piece> Pieces,
+        [property: JsonProperty("issues")] IReadOnlyList<InspectionIssue> Issues
+    );
 
-    internal static JObject Inspect(string source)
+    internal sealed class Piece(string name, int start, int end, int depth, int? body = null)
     {
-        JArray pieces = [],
-            issues = [];
+        [JsonProperty("name")]
+        public string Name { get; } = name;
+
+        [JsonProperty("start")]
+        public int Start { get; } = start;
+
+        [JsonProperty("body", NullValueHandling = NullValueHandling.Ignore)]
+        public int? Body { get; } = body;
+
+        [JsonProperty("end")]
+        public int End { get; set; } = end;
+
+        [JsonProperty("depth")]
+        public int Depth { get; } = depth;
+    }
+
+    internal sealed record InspectionIssue(
+        [property: JsonProperty("start")] int Start,
+        [property: JsonProperty("end")] int End,
+        [property: JsonProperty("message")] string Message,
+        [property: JsonProperty("opener", NullValueHandling = NullValueHandling.Ignore)]
+            int? Opener = null,
+        [property: JsonProperty("body", NullValueHandling = NullValueHandling.Ignore)]
+            int? Body = null
+    )
+    {
+        [JsonProperty("related", NullValueHandling = NullValueHandling.Ignore)]
+        public InspectionIssue Related { get; set; }
+    }
+
+    private sealed record Frame(string Name, Piece Piece, int Close, int CloseLength);
+
+    internal static Result Inspect(string source)
+    {
+        List<Piece> pieces = [];
+        List<InspectionIssue> issues = [];
         Stack<Frame> stack = new();
         Dictionary<int, int> nestedEnds = null;
         int textStart = 0;
@@ -30,31 +70,24 @@ internal static class PromptInspector
             finalChar >= 0
             && source[finalChar] == '>'
             && beforeFinal[(beforeFinal.LastIndexOf('\n') + 1)..].IsWhiteSpace();
-        JObject lastBoundary = null,
+        InspectionIssue lastBoundary = null,
             trailingClose = null;
         void Flush(int end)
         {
             if (end > textStart && !source.AsSpan(textStart, end - textStart).IsWhiteSpace())
             {
-                pieces.Add(
-                    new JObject
-                    {
-                        ["name"] = "Text",
-                        ["start"] = textStart,
-                        ["end"] = end,
-                        ["depth"] = stack.Count,
-                    }
-                );
+                pieces.Add(new Piece("Text", textStart, end, stack.Count));
             }
         }
-        JObject Issue(int start, int end, string message)
+        InspectionIssue Issue(
+            int start,
+            int end,
+            string message,
+            int? opener = null,
+            int? body = null
+        )
         {
-            JObject issue = new()
-            {
-                ["start"] = start,
-                ["end"] = end,
-                ["message"] = message,
-            };
+            InspectionIssue issue = new(start, end, message, opener, body);
             issues.Add(issue);
             return issue;
         }
@@ -80,7 +113,7 @@ internal static class PromptInspector
 
                 if (!stack.TryPeek(out Frame current))
                 {
-                    // Comparisons in ordinary prose are literal. A loose delimiter on its own line is suspicious.
+                    // Comparisons in prose are literal. Flag a loose delimiter on its own line.
                     if (
                         i == textStart
                         || i == finalChar && finalDelimiterLine
@@ -105,7 +138,7 @@ internal static class PromptInspector
                 Flush(i);
                 stack.Pop();
                 i += current.CloseLength - 1;
-                current.Piece["end"] = i + 1;
+                current.Piece.End = i + 1;
                 textStart = i + 1;
                 if (current.Name == "mpprompt")
                 {
@@ -156,9 +189,13 @@ internal static class PromptInspector
                         && enclosing.CloseLength == 1
                     )
                     {
-                        lastBoundary = Issue(last, last + 1, "mpprompt ends here");
-                        lastBoundary["opener"] = enclosing.Piece["start"].DeepClone();
-                        lastBoundary["body"] = enclosing.Piece["body"].DeepClone();
+                        lastBoundary = Issue(
+                            last,
+                            last + 1,
+                            "mpprompt ends here",
+                            enclosing.Piece.Start,
+                            enclosing.Piece.Body
+                        );
                         i = last - 1;
                     }
                     else if (magicDepth == 0)
@@ -210,14 +247,7 @@ internal static class PromptInspector
                     nestedEnds ??= PromptTagSyntax.IndexNestedTagEnds(source)
                 )
                 : -1;
-            JObject piece = new()
-            {
-                ["name"] = name,
-                ["start"] = i,
-                ["body"] = body,
-                ["end"] = source.Length,
-                ["depth"] = stack.Count,
-            };
+            Piece piece = new(name, i, source.Length, stack.Count, body);
             pieces.Add(piece);
             stack.Push(new(name, piece, close, closeLength));
             if (afterName < body && source[afterName] == '[')
@@ -267,14 +297,13 @@ internal static class PromptInspector
                         end = bracketEnd - 1;
                     }
                     pieces.Add(
-                        new JObject
-                        {
-                            ["name"] = childName,
-                            ["start"] = pos,
-                            ["body"] = pos + child.Length,
-                            ["end"] = end + 1,
-                            ["depth"] = stack.Count + headerParents.Count,
-                        }
+                        new Piece(
+                            childName,
+                            pos,
+                            end + 1,
+                            stack.Count + headerParents.Count,
+                            pos + child.Length
+                        )
                     );
                     headerParents.Push(end);
                 }
@@ -291,37 +320,32 @@ internal static class PromptInspector
         foreach (Frame open in stack.Reverse())
         {
             Issue(
-                (int)open.Piece["start"],
-                (int)open.Piece["body"],
+                open.Piece.Start,
+                open.Piece.Body.Value,
                 $"Missing closing > for <{open.Name}>."
             );
         }
 
         if (lastBoundary != null && trailingClose != null)
         {
-            int close = (int)trailingClose["start"];
-            if (close > (int)lastBoundary["start"] && close == finalChar && finalDelimiterLine)
+            int close = trailingClose.Start;
+            if (close > lastBoundary.Start && close == finalChar && finalDelimiterLine)
             {
                 // Verify the proposed delimiter with the generation grammar before offering the edit.
                 string candidate = source.Insert(close + 1, "</mpprompt>");
                 int parsed = PromptTagSyntax.FindMppromptEnd(
                     candidate,
-                    (int)lastBoundary["body"],
+                    lastBoundary.Body.Value,
                     out int length,
                     PromptTagSyntax.IndexNestedTagEnds(candidate)
                 );
                 if (parsed == close && length > 1)
                 {
-                    trailingClose.Remove();
-                    lastBoundary["related"] = trailingClose;
+                    issues.Remove(trailingClose);
+                    lastBoundary.Related = trailingClose;
                 }
             }
         }
-        return new JObject
-        {
-            ["success"] = true,
-            ["pieces"] = pieces,
-            ["issues"] = issues,
-        };
+        return new Result(true, pieces, issues);
     }
 }

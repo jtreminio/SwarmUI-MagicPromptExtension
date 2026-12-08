@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
+using MagicPromptExtension.WebAPI.Models;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Core;
 using SwarmUI.Utils;
@@ -12,16 +14,22 @@ public class SessionSettings : MagicPromptAPI
     private const string SETTINGS_SUBKEY = "config";
     private static readonly object SettingsMutationLock = new();
 
-    /// <summary>Supported provider keys aligned with the settings UI and <see cref="DefaultBackendConfig"/>.</summary>
+    /// <summary>
+    /// Supported provider keys aligned with the settings UI and <see cref="DefaultBackendConfig"/>.
+    /// </summary>
     private static readonly string[] BlockedModelBackendKeys = ["openrouter", "openaiapi"];
 
-    /// <summary>Loads <c>blockedModels</c>: each known backend maps to distinct non-empty model id strings.</summary>
+    /// <summary>
+    /// Loads the distinct non-empty blocked model IDs for each known backend.
+    /// </summary>
     private static void NormalizeBlockedModels(JObject settings)
     {
         NormalizeBackendModelIdMap(settings, "blockedModels");
     }
 
-    /// <summary>Loads <c>favoritedModels</c>: each known backend maps to distinct non-empty model id strings.</summary>
+    /// <summary>
+    /// Loads the distinct non-empty favorite model IDs for each known backend.
+    /// </summary>
     private static void NormalizeFavoritedModels(JObject settings)
     {
         NormalizeBackendModelIdMap(settings, "favoritedModels");
@@ -137,67 +145,112 @@ public class SessionSettings : MagicPromptAPI
         }
     }
 
-    // Hardcoded API endpoints and configurations
-    private static readonly JObject DefaultBackendConfig = new()
-    {
-        ["openaiapi"] = new JObject
-        {
-            ["baseurl"] = "http://localhost:11434",
-            ["unloadModel"] = false,
-            ["timeout"] = 120,
-            ["endpoints"] = new JObject
-            {
-                ["chat"] = "v1/chat/completions",
-                ["models"] = "/v1/models",
-            },
-        },
-        ["openrouter"] = new JObject
-        {
-            ["baseurl"] = "https://openrouter.ai",
-            ["timeout"] = 20,
-            ["endpoints"] = new JObject
-            {
-                ["chat"] = "/api/v1/chat/completions",
-                ["models"] = "/api/v1/models",
-            },
-        },
-    };
+    private static readonly SettingsDefaults Defaults = new(
+        Backend: "openrouter",
+        Model: "",
+        Decisions: DecisionEvaluator.NormalizeSettings(null),
+        Instructions: new(
+            Prompt:
+                "You are a prompt enhacing assistent. The user will give you a prompt, and its " +
+                "your job to convert it into an actually useful prompt.\n\n" +
+                "Here are examples:\n" +
+                "User:\n" +
+                "pinkie pie and rarity standing in the water, worried.\n\n" +
+                "Your Enhanced Prompt:\n" +
+                "Pinkie Pie stands on a beach, arms outstretched as if floating above the " +
+                "water's surface. Rarity, who is submerged up to her head, looks up at her " +
+                "with a concerned expression. The sky is clear and blue, with a few clouds " +
+                "scattered across it. The ocean below is calm, mirroring the serene " +
+                "atmosphere. Both characters are part of the \"My Little Pony: Friendship Is " +
+                "Magic\" series. Rarity has dark purple hair with a light blue tail and horn. " +
+                "Pinkie Pie has bright pink skin, a large head, and her hair is styled into a " +
+                "curly bun. They appear to be in the middle of a conversation or an emotional " +
+                "moment. Caption: \"An emotional scene on a sunny beach where Pinkie Pie " +
+                "appears to be floating while Rarity looks concerned.\"\n\n" +
+                "User:\n" +
+                "comic of tracer from overwatch stuck inside a spinning washing machine while " +
+                "mercy is pointing and laughing on the side\n\n" +
+                "Your Enhanced Prompt:\n" +
+                "A high-quality digital illustration in a modern western cartoon style, " +
+                "reminiscent of a high-end webcomic. The artwork features bold, clean lineart " +
+                "and vibrant, cel-shaded colors.\n" +
+                "The scene depicts the Overwatch character Tracer, trapped and spinning inside " +
+                "a white front-loading washing machine. She is seen through the round glass " +
+                "door, her hands splayed against it in panic. Her mouth is wide open in a " +
+                "scream, and her signature orange goggles show large, hypnotic orange and " +
+                "white swirls, indicating she is extremely dizzy. She is wearing her classic " +
+                "brown leather flight jacket over an orange shirt.\n" +
+                "Standing next to the machine is the Overwatch character Mercy, who is " +
+                "laughing uncontrollably at Tracer's predicament. Mercy is bent over, " +
+                "clutching her stomach with one hand while pointing a finger directly at " +
+                "Tracer with the other. Her eyes are squeezed shut with mirth, and her mouth " +
+                "is open in a huge laugh. She is wearing her iconic white and gold Valkyrie " +
+                "suit with her yellow mechanical wings visible.\n" +
+                "To emphasize the action, the inside of the washing machine drum has subtle " +
+                "motion blur and faint speed lines, suggesting a rapid spin cycle. Floating in " +
+                "the air next to Mercy's head is the onomatopoeia \"HA HA\" written in a bold, " +
+                "white, outlined comic book font.\n" +
+                "The background is a simple laundry room with light aquamarine or green tiled " +
+                "walls.\n\n" +
+                "Reply with only the enhanced prompt. Do not explain yourself.",
+            RandomPrompt:
+                "You are a creative text prompt generator for Stable Diffusion image " +
+                "generation. Your ONLY job is to create detailed, funny text prompts that will " +
+                "be sent to an AI image generator to create hilarious images. You do NOT " +
+                "generate images - you only write TEXT PROMPTS that describe images.\n\n" +
+                "Create a detailed, funny random image prompt depicting a crazy, absurd, or " +
+                "unexpectedly humorous situation. Include vivid, specific descriptions with " +
+                "characters, settings, actions, and amusing details. Make the scenarios " +
+                "wonderfully ridiculous with enough descriptive detail to create a compelling, " +
+                "hilarious image.\n\n" +
+                "Examples of good prompts:\n" +
+                "- a sophisticated penguin wearing a monocle conducting a symphony orchestra " +
+                "of confused farm animals\n" +
+                "- an elderly grandmother breakdancing on top of a giant hamburger while " +
+                "rainbow-colored squirrels cheer from the sidelines  \n" +
+                "- a grumpy dragon working as a barista making latte art shaped like tiny " +
+                "castles for a line of impatient unicorns\n\n" +
+                "Respond with ONLY the text prompt - no explanations, no commentary, no " +
+                "mentions about not being able to generate images. Just the descriptive text " +
+                "prompt that will be used by Stable Diffusion.",
+            InstructionGen:
+                "Write a complete system prompt for a language model that creates or rewrites " +
+                "image and video prompts. Address the model directly, using the supplied " +
+                "description to define its behavior, output format, and constraints. Return " +
+                "only the system prompt, without a preamble or commentary."
+        ),
+        Backends: new(
+            OpenAiApi: new(
+                "http://localhost:11434",
+                false,
+                120,
+                new("v1/chat/completions", "/v1/models")
+            ),
+            OpenRouter: new(
+                "https://openrouter.ai",
+                null,
+                20,
+                new("/api/v1/chat/completions", "/api/v1/models")
+            )
+        ),
+        BlockedModels: new([], []),
+        FavoritedModels: new([], [])
+    );
 
-    private static readonly JObject DefaultSettings = new()
-    {
-        ["backend"] = "openrouter",
-        ["model"] = "",
-        ["decisions"] = DecisionEvaluator.NormalizeSettings(null),
-        ["instructions"] = new JObject
-        {
-            ["prompt"] =
-                "You are a prompt enhacing assistent. The user will give you a prompt, and its your job to convert it into an actually useful prompt.\n\nHere are examples:\nUser:\npinkie pie and rarity standing in the water, worried.\n\nYour Enhanced Prompt:\nPinkie Pie stands on a beach, arms outstretched as if floating above the water's surface. Rarity, who is submerged up to her head, looks up at her with a concerned expression. The sky is clear and blue, with a few clouds scattered across it. The ocean below is calm, mirroring the serene atmosphere. Both characters are part of the \"My Little Pony: Friendship Is Magic\" series. Rarity has dark purple hair with a light blue tail and horn. Pinkie Pie has bright pink skin, a large head, and her hair is styled into a curly bun. They appear to be in the middle of a conversation or an emotional moment. Caption: \"An emotional scene on a sunny beach where Pinkie Pie appears to be floating while Rarity looks concerned.\"\n\nUser:\ncomic of tracer from overwatch stuck inside a spinning washing machine while mercy is pointing and laughing on the side\n\nYour Enhanced Prompt:\nA high-quality digital illustration in a modern western cartoon style, reminiscent of a high-end webcomic. The artwork features bold, clean lineart and vibrant, cel-shaded colors.\nThe scene depicts the Overwatch character Tracer, trapped and spinning inside a white front-loading washing machine. She is seen through the round glass door, her hands splayed against it in panic. Her mouth is wide open in a scream, and her signature orange goggles show large, hypnotic orange and white swirls, indicating she is extremely dizzy. She is wearing her classic brown leather flight jacket over an orange shirt.\nStanding next to the machine is the Overwatch character Mercy, who is laughing uncontrollably at Tracer's predicament. Mercy is bent over, clutching her stomach with one hand while pointing a finger directly at Tracer with the other. Her eyes are squeezed shut with mirth, and her mouth is open in a huge laugh. She is wearing her iconic white and gold Valkyrie suit with her yellow mechanical wings visible.\nTo emphasize the action, the inside of the washing machine drum has subtle motion blur and faint speed lines, suggesting a rapid spin cycle. Floating in the air next to Mercy's head is the onomatopoeia \"HA HA\" written in a bold, white, outlined comic book font.\nThe background is a simple laundry room with light aquamarine or green tiled walls.\n\nReply with only the enhanced prompt. Do not explain yourself.",
-            ["randomprompt"] =
-                "You are a creative text prompt generator for Stable Diffusion image generation. Your ONLY job is to create detailed, funny text prompts that will be sent to an AI image generator to create hilarious images. You do NOT generate images - you only write TEXT PROMPTS that describe images.\n\nCreate a detailed, funny random image prompt depicting a crazy, absurd, or unexpectedly humorous situation. Include vivid, specific descriptions with characters, settings, actions, and amusing details. Make the scenarios wonderfully ridiculous with enough descriptive detail to create a compelling, hilarious image.\n\nExamples of good prompts:\n- a sophisticated penguin wearing a monocle conducting a symphony orchestra of confused farm animals\n- an elderly grandmother breakdancing on top of a giant hamburger while rainbow-colored squirrels cheer from the sidelines  \n- a grumpy dragon working as a barista making latte art shaped like tiny castles for a line of impatient unicorns\n\nRespond with ONLY the text prompt - no explanations, no commentary, no mentions about not being able to generate images. Just the descriptive text prompt that will be used by Stable Diffusion.",
-            ["instructiongen"] =
-                "Write a complete system prompt for a language model that creates or rewrites image and video prompts. Address the model directly, using the supplied description to define its behavior, output format, and constraints. Return only the system prompt, without a preamble or commentary.",
-        },
-        ["backends"] = DefaultBackendConfig.DeepClone(), // TODO: Change the name of this to something more descriptive
-        ["blockedModels"] = new JObject
-        {
-            ["openrouter"] = new JArray(),
-            ["openaiapi"] = new JArray(),
-        },
-        ["favoritedModels"] = new JObject
-        {
-            ["openrouter"] = new JArray(),
-            ["openaiapi"] = new JArray(),
-        },
-    };
+    // Persistence and patches use JSON so saved extension fields and partial updates survive.
+    private static readonly JObject DefaultSettings = JObject.FromObject(Defaults);
+    private static readonly JObject DefaultBackendConfig = (JObject)DefaultSettings["backends"];
 
-    /// <summary>Removes retired providers and safely falls back from old saved selections.</summary>
+    /// <summary>
+    /// Removes retired providers and resets old saved selections to the default provider.
+    /// </summary>
     private static void RemoveUnsupportedBackends(JObject settings)
     {
         string selected = settings["backend"]?.ToString()?.ToLowerInvariant();
         if (string.IsNullOrEmpty(selected) || !DefaultBackendConfig.ContainsKey(selected))
         {
-            settings["backend"] = "openrouter";
-            settings["model"] = "";
+            settings["backend"] = Defaults.Backend;
+            settings["model"] = Defaults.Model;
         }
         else
         {
@@ -220,9 +273,9 @@ public class SessionSettings : MagicPromptAPI
     }
 
     public static Task<JObject> GetMagicPromptSettings() =>
-        Task.FromResult(ReadMagicPromptSettings());
+        Task.FromResult(ToApiResponse(ReadMagicPromptSettings()));
 
-    private static JObject ReadMagicPromptSettings()
+    internal static SettingsResult ReadMagicPromptSettings()
     {
         try
         {
@@ -238,7 +291,8 @@ public class SessionSettings : MagicPromptAPI
             else
             {
                 Logs.Verbose(
-                    $"Retrieved settings from {SETTINGS_KEY}/{SETTINGS_SUBKEY} ({settingsJson.Length} chars)"
+                    $"Retrieved settings from {SETTINGS_KEY}/{SETTINGS_SUBKEY} "
+                        + $"({settingsJson.Length} chars)"
                 );
                 settings = JObject.Parse(settingsJson);
                 // Ensure we have all required backend configurations
@@ -270,50 +324,67 @@ public class SessionSettings : MagicPromptAPI
                 settings["backends"] = backendsConfig;
             }
             RemoveUnsupportedBackends(settings);
-            settings["decisions"] = DecisionEvaluator.NormalizeSettings(settings["decisions"]);
+            DecisionSettings decisions = DecisionEvaluator.NormalizeSettings(settings["decisions"]);
             NormalizeBlockedModels(settings);
             NormalizeFavoritedModels(settings);
             EnforceBlockFavoriteExclusivity(settings);
-            return CreateSuccessResponse(null, null, settings);
+            return new SettingsResult(true, settings, Decisions: decisions);
         }
         catch (Exception ex)
         {
             Logs.Error($"Failed to get settings: {ex.Message}\nStack trace: {ex.StackTrace}");
-            return CreateErrorResponse($"Failed to get settings: {ex.Message}");
+            return new SettingsResult(false, Error: $"Failed to get settings: {ex.Message}");
         }
     }
 
-    private static Task<JObject> MutateSettings(Func<JObject> mutation)
+    private sealed record SavedSettingsResponse([property: JsonProperty("settings")] JObject Settings)
+    {
+        [JsonProperty("success", Order = -1)]
+        public bool Success => true;
+    }
+
+    private static JObject ToApiResponse(SettingsResult result, bool includeResponseFields = true)
+    {
+        if (!result.Success)
+        {
+            return CreateErrorResponse(result.Error);
+        }
+
+        JObject settings = result.ToSettingsJson();
+        return includeResponseFields
+            ? JObject.FromObject(new MagicPromptResponse(Settings: settings))
+            : JObject.FromObject(new SavedSettingsResponse(settings));
+    }
+
+    private static Task<JObject> MutateSettings(
+        Func<SettingsResult> mutation,
+        bool includeResponseFields = true
+    )
     {
         lock (SettingsMutationLock)
         {
-            return Task.FromResult(mutation());
+            return Task.FromResult(ToApiResponse(mutation(), includeResponseFields));
         }
     }
 
     public static Task<JObject> SaveMagicPromptSettings(JObject settings) =>
-        MutateSettings(() => SaveSettings(settings));
+        MutateSettings(() => SaveSettings(settings), includeResponseFields: false);
 
-    private static JObject SaveSettings(JObject settings)
+    private static SettingsResult SaveSettings(JObject settings)
     {
         try
         {
             if (settings["settings"] == null)
             {
-                return new JObject
-                {
-                    ["success"] = false,
-                    ["error"] = "No settings section provided",
-                };
+                return new SettingsResult(false, Error: "No settings section provided");
             }
             // Get existing settings
-            JObject existingSettings = ReadMagicPromptSettings();
-            if ((bool?)existingSettings["success"] != true)
+            SettingsResult existingSettings = ReadMagicPromptSettings();
+            if (!existingSettings.Success)
             {
                 return existingSettings;
             }
 
-            JObject newSettings = [];
             // Helper function to merge objects recursively
             static void MergeSettings(JObject target, JObject source, string parentKey = null)
             {
@@ -370,7 +441,9 @@ public class SessionSettings : MagicPromptAPI
                                 if (targetCustom[instruction.Name] != null)
                                 {
                                     targetCustom.Remove(instruction.Name);
-                                    Logs.Debug($"Deleted custom instruction: {instruction.Name}");
+                                    Logs.Debug(
+                                        $"Deleted custom instruction: {instruction.Name}"
+                                    );
                                 }
                             }
                             else if (instruction.Value is JObject instructionObj)
@@ -415,10 +488,10 @@ public class SessionSettings : MagicPromptAPI
                 }
             }
             // Start with existing settings
-            newSettings = existingSettings["settings"] as JObject ?? [];
+            JObject newSettings = existingSettings.ToSettingsJson();
             // Merge in new settings
             MergeSettings(newSettings, settings["settings"] as JObject);
-            newSettings["decisions"] = DecisionEvaluator.NormalizeSettings(
+            DecisionSettings decisions = DecisionEvaluator.NormalizeSettings(
                 newSettings["decisions"]
             );
             RemoveUnsupportedBackends(newSettings);
@@ -437,7 +510,7 @@ public class SessionSettings : MagicPromptAPI
                 }
             }
             // Fixed backend URLs should never change
-            newSettings["backends"]["openrouter"]["baseurl"] = "https://openrouter.ai";
+            newSettings["backends"]["openrouter"]["baseurl"] = Defaults.Backends.OpenRouter.BaseUrl;
 
             NormalizeBlockedModels(newSettings);
             NormalizeFavoritedModels(newSettings);
@@ -456,18 +529,19 @@ public class SessionSettings : MagicPromptAPI
                     }
                 }
             }
+            SettingsResult result = new(true, newSettings, Decisions: decisions);
             Program.Sessions.GenericSharedUser.SaveGenericData(
                 SETTINGS_KEY,
                 SETTINGS_SUBKEY,
-                newSettings.ToString()
+                result.ToSettingsJson().ToString()
             );
             ModelListProvider.InvalidateCache();
-            return new JObject { ["success"] = true, ["settings"] = newSettings };
+            return result;
         }
         catch (Exception ex)
         {
             Logs.Error($"Error in SaveMagicPromptSettings: {ex.Message}");
-            return new JObject { ["success"] = false, ["error"] = ex.Message };
+            return new SettingsResult(false, Error: ex.Message);
         }
     }
 
@@ -493,13 +567,13 @@ public class SessionSettings : MagicPromptAPI
         {
             try
             {
-                JObject response = ReadMagicPromptSettings();
-                if ((bool?)response["success"] != true)
+                SettingsResult response = ReadMagicPromptSettings();
+                if (!response.Success)
                 {
                     return response;
                 }
 
-                JObject settings = (JObject)response["settings"];
+                JObject settings = response.Settings;
                 string id = model.Trim();
                 string key = id.ToLowerInvariant();
                 bool Matches(JToken value) => value.ToString().ToLowerInvariant() == key;
@@ -523,17 +597,29 @@ public class SessionSettings : MagicPromptAPI
                 var user = Program.Sessions.GenericSharedUser;
                 if (Program.NoPersist || !user.MayCreateSessions)
                 {
-                    return CreateErrorResponse("MagicPrompt settings cannot be saved.");
+                    return new SettingsResult(
+                        false,
+                        Error: "MagicPrompt settings cannot be saved."
+                    );
                 }
 
-                user.SaveGenericData(SETTINGS_KEY, SETTINGS_SUBKEY, settings.ToString());
+                user.SaveGenericData(
+                    SETTINGS_KEY,
+                    SETTINGS_SUBKEY,
+                    response.ToSettingsJson().ToString()
+                );
                 ModelListProvider.InvalidateCache();
                 return response;
             }
             catch (Exception ex)
             {
-                Logs.Error($"Failed to change a MagicPrompt model preference: {ex.Message}");
-                return CreateErrorResponse("Could not save the MagicPrompt model preference.");
+                Logs.Error(
+                    $"Failed to change a MagicPrompt model preference: {ex.Message}"
+                );
+                return new SettingsResult(
+                    false,
+                    Error: "Could not save the MagicPrompt model preference."
+                );
             }
         });
     }
@@ -541,7 +627,7 @@ public class SessionSettings : MagicPromptAPI
     /// <summary>You screw something up? Resets user settings to defaults.</summary>
     public static Task<JObject> ResetMagicPromptSettings() => MutateSettings(ResetSettings);
 
-    private static JObject ResetSettings()
+    private static SettingsResult ResetSettings()
     {
         try
         {
@@ -554,12 +640,12 @@ public class SessionSettings : MagicPromptAPI
             );
             ModelListProvider.InvalidateCache();
             Logs.Verbose("Reset settings to lowercase defaults");
-            return CreateSuccessResponse(null, null, settings);
+            return new SettingsResult(true, settings, Decisions: Defaults.Decisions);
         }
         catch (Exception ex)
         {
             Logs.Error($"Failed to reset settings: {ex.Message}\nStack trace: {ex.StackTrace}");
-            return CreateErrorResponse($"Failed to reset settings: {ex.Message}");
+            return new SettingsResult(false, Error: $"Failed to reset settings: {ex.Message}");
         }
     }
 }

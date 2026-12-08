@@ -1,6 +1,7 @@
 using System.IO;
 using System.Linq;
 using MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Text2Image;
@@ -23,7 +24,7 @@ public class PromptHandler
     private readonly T2IRegisteredParam<string> _paramDecisionModelId;
 
     private sealed record PromptRequest(
-        JObject SettingsResponse,
+        SettingsResult SettingsResponse,
         int TimeoutMs,
         string BackendIdentity,
         bool DefaultDecisionChecks,
@@ -307,8 +308,8 @@ public class PromptHandler
         IEnumerable<PromptTagOptions> pending
     )
     {
-        JObject response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
-        JObject settings = response["settings"] as JObject;
+        SettingsResult response = SessionSettings.ReadMagicPromptSettings();
+        SettingsView settings = response.View;
         int timeoutMs = LLMAPICalls.GetChatBackendTimeoutMs(
             settings,
             out string backendIdentity,
@@ -328,7 +329,7 @@ public class PromptHandler
                     ? userInput.Get(_paramDecisionModelId, defVal: "")
                     : "";
             decisions = DecisionEvaluator.ResolveSelection(
-                settings?["decisions"],
+                response.Decisions,
                 selectedId,
                 endpoint,
                 selectedModel
@@ -352,19 +353,19 @@ public class PromptHandler
         received = false;
         string response = null;
         string error = null;
-        JObject decisionMatch = null;
+        DecisionRecord decisionMatch = null;
         try
         {
             var thinking = userInput.Get(_paramThinking, defVal: "none");
             var seed = userInput.Get(T2IParamTypes.Seed, -1);
             var instructions = InstructionResolver.Resolve(
-                request.SettingsResponse["settings"]?["instructions"],
+                request.SettingsResponse.View?.Instructions,
                 userInput,
                 tag.Options.Instruction,
                 _paramInstructions,
                 tag.Variables
             );
-            bool includeDecisionSource = decisions?.Questions.Length > 0;
+            bool includeDecisionSource = decisions?.Questions.Count > 0;
             // Skip rules need an independent outcome per seed, even with broad cache reuse enabled.
             bool shareAcrossSeeds = useCache && decisions?.HasSkipRules != true;
             string decisionIdentity = checkDecisions
@@ -373,7 +374,7 @@ public class PromptHandler
             int waitTimeoutMs = (int)
                 Math.Min(
                     int.MaxValue,
-                    request.TimeoutMs + 90_000L * (decisions?.Questions.Length ?? 0)
+                    request.TimeoutMs + 90_000L * (decisions?.Questions.Count ?? 0)
                 );
             PromptCache.Response cached = _cache.GetOrCreateResponse(
                 content,
@@ -385,31 +386,30 @@ public class PromptHandler
                 shareAcrossSeeds,
                 () =>
                 {
-                    string text = MakeLlmRequest(
+                    ChatResult fetched = MakeLlmRequest(
                         content,
                         userInput,
                         instructions,
                         modelId,
                         thinking,
                         includeDecisionSource,
-                        request.SettingsResponse,
-                        out JObject fetched
+                        request.SettingsResponse
                     );
                     return checkDecisions
                         ? DecisionEvaluator.CheckResponse(
-                            text,
+                            fetched.Response,
                             fetched,
                             decisions,
                             (check, token) =>
                                 OpenRouterDecisions.RequestAsync(
                                     check,
                                     token,
-                                    request.SettingsResponse["settings"] as JObject,
+                                    request.SettingsResponse.View,
                                     userInput.SourceSession
                                 ),
                             userInput.InterruptToken
                         )
-                        : new PromptCache.Response(text);
+                        : new PromptCache.Response(fetched.Response);
                 },
                 waitTimeoutMs,
                 userInput.InterruptToken,
@@ -462,7 +462,8 @@ public class PromptHandler
         )
         {
             string reason =
-                $"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision '{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
+                $"MagicPrompt: Skipped generation for tag #{match["tag_index"]} because decision "
+                + $"'{match["decision"]?["title"]}' matched Skip If '{match["skip_if"]}'.";
             if (SkipGeneration is null)
             {
                 throw new SwarmReadableErrorException(
@@ -475,9 +476,9 @@ public class PromptHandler
     }
 
     /// <summary>
-    /// Handles an LLM call that produced no usable response. Depending on "MP On Error" this either falls back to the
-    /// raw prompt text, or throws so that Swarm skips this one generation. Skipping only leaves the rest of a batch
-    /// running when Swarm's "Continue After Errors" parameter is enabled; otherwise Swarm cancels the whole queue.
+    /// Handles an LLM call that produced no usable response. "MP On Error" controls whether to
+    /// fall back to the raw prompt text or throw. Swarm continues the batch when "Continue After
+    /// Errors" is enabled and cancels the queue otherwise.
     /// </summary>
     private string HandleFailedResponse(
         string content,
@@ -505,28 +506,23 @@ public class PromptHandler
         );
     }
 
-    private static string MakeLlmRequest(
+    private static ChatResult MakeLlmRequest(
         string prompt,
         T2IParamInput userInput,
         string instructions,
         string modelId,
         string thinking,
         bool includeDecisionSource,
-        JObject settingsResponse,
-        out JObject fetched
+        SettingsResult settingsResponse
     )
     {
-        var request = new JObject
-        {
-            ["messageContent"] = new JObject { ["text"] = prompt, ["instructions"] = instructions },
-            ["modelId"] = modelId,
-            ["messageType"] = "Text",
-            ["action"] = "prompt",
-            ["session_id"] = userInput.SourceSession?.ID ?? string.Empty,
-            ["thinking"] = thinking,
-        };
+        ChatPrompt request = new(
+            new BackendSchema.MessageContent { Text = prompt, Instructions = instructions },
+            modelId,
+            Thinking: thinking
+        );
 
-        fetched = LLMAPICalls
+        ChatResult fetched = LLMAPICalls
             .MagicPromptPhoneHomeForGeneration(
                 request,
                 userInput.SourceSession,
@@ -537,19 +533,12 @@ public class PromptHandler
             .GetAwaiter()
             .GetResult();
 
-        var success = fetched?["success"];
-        if (success == null || !success.Value<bool>())
+        if (!fetched.Success)
         {
-            var error = fetched?["error"]?.ToString();
-            throw new SwarmReadableErrorException(
-                string.IsNullOrWhiteSpace(error)
-                    ? "LLM backend returned an unspecified error"
-                    : error
-            );
+            throw new SwarmReadableErrorException(fetched.Error);
         }
 
-        var llmResponse = fetched?["response"]?.ToString();
-        return string.IsNullOrWhiteSpace(llmResponse) ? null : llmResponse;
+        return fetched;
     }
 
     /// <summary>
@@ -583,7 +572,8 @@ public class PromptHandler
         if (session == null)
         {
             Logs.Warning(
-                "MagicPromptExtension.PromptHandler: cannot resolve 'random' model without a session; using default model."
+                "MagicPromptExtension.PromptHandler: cannot resolve 'random' model without a "
+                    + "session; using default model."
             );
             return null;
         }
@@ -604,7 +594,8 @@ public class PromptHandler
         if (ids.Count == 0)
         {
             Logs.Warning(
-                "MagicPromptExtension.PromptHandler: 'random' model requested but no non-blocked models are available; using default model."
+                "MagicPromptExtension.PromptHandler: 'random' model requested but no non-blocked "
+                    + "models are available; using default model."
             );
             return null;
         }
@@ -615,9 +606,8 @@ public class PromptHandler
     }
 
     /// <summary>
-    /// Updates the "MP Model ID" parameter to reflect the model(s) actually used, so image metadata matches what
-    /// ran rather than the globally selected dropdown value. When multiple distinct models were used (e.g. per-tag
-    /// overrides or "random"), they are joined with ", ".
+    /// Updates "MP Model ID" with the models used so the image metadata reflects this generation.
+    /// When per-tag overrides or "random" select multiple models, join their IDs with ", ".
     /// </summary>
     private void RecordModelsUsed(T2IParamInput userInput, List<string> modelsUsed)
     {

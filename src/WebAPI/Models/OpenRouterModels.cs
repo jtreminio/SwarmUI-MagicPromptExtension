@@ -112,20 +112,16 @@ public class OpenRouterMessage
 
     [JsonProperty("content")]
     [JsonConverter(typeof(OpenRouterContentConverter))]
-    public object Content { get; set; }
+    public string Content { get; set; }
 }
 
-public class OpenRouterContentConverter : JsonConverter
+public class OpenRouterContentConverter : JsonConverter<string>
 {
-    public override bool CanConvert(Type objectType)
-    {
-        return true;
-    }
-
-    public override object ReadJson(
+    public override string ReadJson(
         JsonReader reader,
         Type objectType,
-        object existingValue,
+        string existingValue,
+        bool hasExistingValue,
         JsonSerializer serializer
     )
     {
@@ -148,10 +144,8 @@ public class OpenRouterContentConverter : JsonConverter
         }
     }
 
-    public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer)
-    {
-        serializer.Serialize(writer, value);
-    }
+    public override void WriteJson(JsonWriter writer, string value, JsonSerializer serializer) =>
+        writer.WriteValue(value);
 }
 
 public class OpenRouterUsage
@@ -178,7 +172,7 @@ public class OpenRouterError
 public class OpenRouterErrorDetails
 {
     [JsonProperty("code")]
-    public object Code { get; set; }
+    public JToken Code { get; set; }
 
     [JsonProperty("message")]
     public string Message { get; set; }

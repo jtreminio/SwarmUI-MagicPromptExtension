@@ -1,5 +1,6 @@
 ﻿using System.Text.Json.Serialization;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace MagicPromptExtension.WebAPI.Models;
 
@@ -79,5 +80,5 @@ public class OpenAIError
     public string Param { get; set; }
 
     [JsonProperty("code")]
-    public object Code { get; set; }
+    public JToken Code { get; set; }
 }

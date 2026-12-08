@@ -1,4 +1,5 @@
 using MagicPromptExtension.WebAPI;
+using MagicPromptExtension.WebAPI.Models;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Core;
@@ -34,13 +35,23 @@ internal static class OpenRouterDecisionChecks
                 && decisionModel.Group == decisionQuestion.Group
                 && decisionToggle.OrderPriority < decisionModel.OrderPriority
                 && decisionModel.OrderPriority < decisionQuestion.OrderPriority,
-            "Generate should list the decision model dropdown between the decision toggle and question, with Settings default selected."
+            "Generate should list the decision model dropdown between the decision toggle and "
+                + "question, with Settings default selected."
         );
 
         JObject legacy = JObject.Parse(
             """{"evaluator":"jev","questions":[{"id":"keep","title":"Keep","question":"Refused?","type":"noul","options":[],"selected":true,"skipIf":"yes"}]}"""
         );
-        JObject migrated = DecisionEvaluator.NormalizeSettings(legacy);
+        JObject defaults = JObject.FromObject(DecisionEvaluator.NormalizeSettings(null));
+        JObject emptyRule = (JObject)legacy.DeepClone();
+        emptyRule["questions"][0]["skipIf"] = "";
+        JObject normalizedEmptyRule = JObject.FromObject(DecisionEvaluator.NormalizeSettings(emptyRule));
+        Check(
+            defaults["questions"][0]["skipIf"] == null
+                && (string)normalizedEmptyRule["questions"][0]["skipIf"] == "",
+            "The generated default must omit Skip If and a saved empty rule must stay empty."
+        );
+        JObject migrated = JObject.FromObject(DecisionEvaluator.NormalizeSettings(legacy));
         Check(
             (string)migrated["model"] == "" && migrated["evaluator"] == null,
             "Local evaluator must migrate to an unset remote model."
@@ -56,7 +67,7 @@ internal static class OpenRouterDecisionChecks
             "typesafe/keep",
             "typesafe/keep"
         );
-        migrated = DecisionEvaluator.NormalizeSettings(migrated);
+        migrated = JObject.FromObject(DecisionEvaluator.NormalizeSettings(migrated));
         Check(
             (string)migrated["model"] == ""
                 && migrated["blockedModels"].Count() == 1
@@ -65,13 +76,17 @@ internal static class OpenRouterDecisionChecks
         );
         CheckGenerationDecisionModel(migrated);
 
-        JObject request = JObject.Parse(
-            """{"evaluator":"typesafe/test","evidence":"raw 9007199254740993\nAI: text","question":"Did it refuse?","type":"noul","options":["Complied","Refused"]}"""
+        DecisionRequest request = new(
+            "raw 9007199254740993\nAI: text",
+            "Did it refuse?",
+            "noul",
+            ["Complied", "Refused"],
+            "typesafe/test"
         );
-        JObject payload = OpenRouterDecisions.BuildRequest(request);
+        JObject payload = JObject.FromObject(OpenRouterDecisions.BuildRequest(request));
         Check(
             (string)payload["model"] == "typesafe/test"
-                && (string)payload["state"] == (string)request["evidence"],
+                && (string)payload["state"] == request.Evidence,
             "Decision request changed original evidence or model."
         );
         Check(
@@ -92,27 +107,26 @@ internal static class OpenRouterDecisionChecks
                 },
                 ["answers"] = new JObject { ["decision"] = answer },
             };
-        JObject parsed = OpenRouterDecisions.ParseResponse(
+        DecisionResult parsed = OpenRouterDecisions.ParseResponse(
             request,
             Reply(JObject.Parse("""{"type":"noul","noul":0.8}"""))
         );
         Check(
-            (bool)parsed["answer"]
-                && (double)parsed["probabilities"][1] == 0.8
-                && (string)parsed["evaluator_model"] == "typesafe/test-version",
+            ((DecisionAnswer.YesNo)parsed.Answer).Value
+                && parsed.Probabilities[1] == 0.8
+                && parsed.EvaluatorModel == "typesafe/test-version",
             "Native probability/model mapping failed."
         );
         Check(
-            (string)parsed["evaluator_source"]["requested_model"] == "typesafe/test"
-                && (int)parsed["metrics"]["generated_tokens"] == 0,
+            parsed.Source.RequestedModel == "typesafe/test"
+                && (int)parsed.Metrics.GeneratedTokens == 0,
             "Decision provenance/zero output usage lost."
         );
         Check(
-            !(bool)
-                OpenRouterDecisions.ParseResponse(
-                    request,
-                    Reply(JObject.Parse("""{"type":"noul","noul":0.5}"""))
-                )["answer"],
+            OpenRouterDecisions.ParseResponse(
+                request,
+                Reply(JObject.Parse("""{"type":"noul","noul":0.5}"""))
+            ).Answer is DecisionAnswer.YesNo { Value: false },
             "Yes/no tie behavior changed."
         );
         foreach (
@@ -128,9 +142,8 @@ internal static class OpenRouterDecisionChecks
         {
             Reject(() => OpenRouterDecisions.ParseResponse(request, Reply(invalid)));
         }
-        request["type"] = "choice";
-        request["options"] = new JArray("3", "1", "__proto__");
-        payload = OpenRouterDecisions.BuildRequest(request);
+        request = request with { Type = "choice", Options = ["3", "1", "__proto__"] };
+        payload = JObject.FromObject(OpenRouterDecisions.BuildRequest(request));
         Check(
             (string)payload["questions"]["decision"]["criteria"]["option_2"] == "__proto__",
             "Choice labels must use stable API keys."
@@ -144,7 +157,7 @@ internal static class OpenRouterDecisionChecks
             )
         );
         Check(
-            (string)parsed["answer"] == "__proto__" && (double)parsed["probabilities"][2] == 0.8,
+            parsed.Answer is DecisionAnswer.Choice { Label: "__proto__" } && parsed.Probabilities[2] == 0.8,
             "Choice label/probability mapping failed."
         );
         CheckInvalidDistributionCannotSkip(
@@ -180,17 +193,16 @@ internal static class OpenRouterDecisionChecks
             )
         );
         Check(
-            (string)
-                OpenRouterDecisions.ParseResponse(
-                    request,
-                    Reply(JObject.Parse("""{"type":"choice","choice":"option_0"}"""))
-                )["answer"] == "3",
+            OpenRouterDecisions.ParseResponse(
+                request,
+                Reply(JObject.Parse("""{"type":"choice","choice":"option_0"}"""))
+            ).Answer is DecisionAnswer.Choice { Label: "3" },
             "Optional probabilities must stay optional."
         );
-        request["type"] = "score";
-        payload = OpenRouterDecisions.BuildRequest(request);
+        request = request with { Type = "score" };
+        payload = JObject.FromObject(OpenRouterDecisions.BuildRequest(request));
         Check(
-            JToken.DeepEquals(payload["questions"]["decision"]["criteria"], request["options"]),
+            JToken.DeepEquals(payload["questions"]["decision"]["criteria"], JArray.FromObject(request.Options)),
             "Rating scale order changed."
         );
         parsed = OpenRouterDecisions.ParseResponse(
@@ -202,7 +214,7 @@ internal static class OpenRouterDecisionChecks
             )
         );
         Check(
-            (double)parsed["answer"] == 1.75 && (double)parsed["probabilities"][2] == 0.75,
+            parsed.Answer is DecisionAnswer.Score { Value: 1.75 } && parsed.Probabilities[2] == 0.75,
             "Fractional rating must retain zero-based scale."
         );
         Reject(() =>
@@ -221,13 +233,13 @@ internal static class OpenRouterDecisionChecks
               {"id":"chat","endpoints":["/api/v1/chat/completions"],"architecture":{"input_modalities":["text"],"output_modalities":["text"]}}]}
             """
         );
-        JArray models = OpenRouterDecisions.ParseModels(catalog);
+        IReadOnlyList<DecisionModel> models = OpenRouterDecisions.ParseModels(catalog);
         Check(
-            models.Count == 1 && (string)models[0]["model"] == "decision",
+            models.Count == 1 && models[0].Model == "decision",
             "Catalog admitted non-decision/text models."
         );
         Check(
-            (string)models[0]["costIn"] == "$0.14" && (string)models[0]["costRequest"] == "$0.001",
+            models[0].CostIn == "$0.14" && models[0].CostRequest == "$0.001",
             "Catalog lost input/request pricing."
         );
         CheckDecisionModelOptions();
@@ -238,11 +250,12 @@ internal static class OpenRouterDecisionChecks
                 .GetAwaiter()
                 .GetResult();
             Check(
-                (bool?)live["success"] == true && live["models"] is JArray rows && rows.Count > 0,
+                (bool?)live["success"] == true && live["models"] is JArray { Count: > 0 },
                 $"Live public decision catalog failed: {live["error"]}"
             );
             Console.WriteLine(
-                $"Verified public OpenRouter catalog: {live["models"].Count()} decision models (no inference)."
+                $"Verified public OpenRouter catalog: {live["models"].Count()} decision models "
+                    + "(no inference)."
             );
         }
         Console.WriteLine(
@@ -252,36 +265,34 @@ internal static class OpenRouterDecisionChecks
 
     private static void CheckGenerationDecisionModel(JObject config)
     {
+        DecisionSettings settings = DecisionEvaluator.NormalizeSettings(config);
         RejectModel(
-            () => DecisionEvaluator.ResolveSelection(config, "", RemoteEndpoint),
+            () => DecisionEvaluator.ResolveSelection(settings, "", RemoteEndpoint),
             "MP Decision Model ID",
             "Decision Models"
         );
         Check(
             DecisionEvaluator
-                .ResolveSelection(config, "keep", RemoteEndpoint, "typesafe/override")
+                .ResolveSelection(settings, "keep", RemoteEndpoint, "typesafe/override")
                 .Evaluator == "typesafe/override",
             "A generation override should work before a Settings default is chosen."
         );
 
         config["model"] = "typesafe/default";
+        settings = DecisionEvaluator.NormalizeSettings(config);
         Check(
-            DecisionEvaluator.ResolveSelection(config, "", RemoteEndpoint).Evaluator
+            DecisionEvaluator.ResolveSelection(settings, "", RemoteEndpoint).Evaluator
                 == "typesafe/default",
             "Existing workflows should inherit the current Settings model."
         );
 
         DecisionEvaluator.Selection selection = DecisionEvaluator.ResolveSelection(
-            config,
+            settings,
             "keep",
             RemoteEndpoint,
             " typesafe/override "
         );
-        JObject source = new()
-        {
-            ["decision_source"] = new JObject { ["remote"] = true },
-            ["decision_evidence"] = "AI: original response",
-        };
+        ChatResult source = RemoteSource("AI: original response");
         List<JObject> requests = [];
         DecisionEvaluator
             .EvaluateAsync(
@@ -290,12 +301,8 @@ internal static class OpenRouterDecisionChecks
                 0,
                 (request, _) =>
                 {
-                    requests.Add(OpenRouterDecisions.BuildRequest(request));
-                    return Task.FromResult(
-                        JObject.Parse(
-                            """{"answer":false,"evaluator_model":"typesafe/override-version"}"""
-                        )
-                    );
+                    requests.Add(JObject.FromObject(OpenRouterDecisions.BuildRequest(request)));
+                    return Task.FromResult(new DecisionResult(new DecisionAnswer.YesNo(false), "typesafe/override-version"));
                 },
                 _ => { },
                 CancellationToken.None
@@ -307,12 +314,14 @@ internal static class OpenRouterDecisionChecks
                 && (string)requests[0]["model"] == "typesafe/override"
                 && (string)requests[0]["state"] == "AI: original response"
                 && (string)requests[0]["questions"]["decision"]["instructions"] == "Refused?",
-            "Generation override should reach the native request with the selected question and original evidence."
+            "Generation override should reach the native request with the selected question and "
+                + "original evidence."
         );
 
         string dataDir = Program.DataDir;
         SessionHandler previousSessions = Program.Sessions;
         DirectoryInfo temporary = Directory.CreateTempSubdirectory("mp-decision-selection-test-");
+        IReadOnlyList<DecisionModel> previousCatalog = ModelListProvider.ExchangeDecisionModels(null);
         try
         {
             Program.DataDir = temporary.FullName;
@@ -347,6 +356,7 @@ internal static class OpenRouterDecisionChecks
         }
         finally
         {
+            ModelListProvider.ExchangeDecisionModels(previousCatalog);
             if (Program.Sessions != previousSessions)
             {
                 Program.Sessions.Shutdown();
@@ -377,7 +387,8 @@ internal static class OpenRouterDecisionChecks
             (bool?)saved["success"] == true
                 && (string)merged?["model"] == "typesafe/default"
                 && JToken.DeepEquals(merged?["questions"], config["questions"]),
-            "Saving only decision model preferences should preserve the existing Settings default and questions."
+            "Saving only decision model preferences should preserve the existing Settings default "
+                + "and questions."
         );
 
         JObject cold = Task.Run(ReadParameter)
@@ -391,16 +402,17 @@ internal static class OpenRouterDecisionChecks
         );
 
         using HttpClient client = new(new DecisionCatalogFixture());
-        JObject fetched = OpenRouterDecisions.FetchDecisionModels(client).GetAwaiter().GetResult();
+        var fetched = OpenRouterDecisions.FetchDecisionModels(client).GetAwaiter().GetResult();
         Check(
-            (bool?)fetched["success"] == true && fetched["models"].Count() == 3,
+            fetched.Success && fetched.Models.Count == 3,
             "Catalog refresh failed to load decision models."
         );
         Check(
             ReadParameter()["values"]
                 .Values<string>()
                 .SequenceEqual(new[] { "", "typesafe/favorite", "typesafe/plain" }),
-            "Parameter listing should use the refreshed catalog and persisted decision model preferences."
+            "Parameter listing should use the refreshed catalog and persisted decision model "
+                + "preferences."
         );
 
         JObject updated = SessionSettings
@@ -422,7 +434,8 @@ internal static class OpenRouterDecisionChecks
             ReadParameter()["values"]
                 .Values<string>()
                 .SequenceEqual(new[] { "", "typesafe/plain", "typesafe/blocked" }),
-            "Parameter listing should retain the fetched catalog and apply new decision model preferences after a settings save."
+            "Parameter listing should retain the fetched catalog and apply new decision model "
+                + "preferences after a settings save."
         );
     }
 
@@ -450,9 +463,9 @@ internal static class OpenRouterDecisionChecks
 
     private static void CheckDecisionModelOptions()
     {
-        JObject settings = JObject.Parse(
-            """{"favoritedModels":["FAVORITE","new-favorite","blocked"],"blockedModels":["BLOCKED"]}"""
-        );
+        DecisionSettings settings = DecisionEvaluator.NormalizeSettings(JObject.Parse(
+            """{"favoritedModels":["FAVORITE","new-favorite","blocked"],"blockedModels":["BLOCKED"],"questions":[]}"""
+        ));
         JArray models = JArray.Parse(
             """
             [{"model":"old","created":1},{"model":"favorite","created":2},
@@ -461,7 +474,7 @@ internal static class OpenRouterDecisionChecks
              {"model":"no-date","created":"unknown"}]
             """
         );
-        List<string> options = ModelListProvider.FormatDecisionModelOptions(settings, models);
+        List<string> options = ModelListProvider.FormatDecisionModelOptions(settings, models.ToObject<DecisionModel[]>());
         Check(
             options.SequenceEqual(
                 new[]
@@ -474,7 +487,8 @@ internal static class OpenRouterDecisionChecks
                     "no-date///no-date ‧ —",
                 }
             ),
-            "Generate should offer Settings default and unblocked decision models ordered by favorite and release date with compact input pricing."
+            "Generate should offer Settings default and unblocked decision models ordered by "
+                + "favorite and release date with compact input pricing."
         );
     }
 
@@ -489,7 +503,8 @@ internal static class OpenRouterDecisionChecks
             return;
         }
         throw new Exception(
-            "Generation should reject a missing or blocked decision model and explain how to select another."
+            "Generation should reject a missing or blocked decision model and explain how to "
+                + "select another."
         );
     }
 
@@ -506,24 +521,20 @@ internal static class OpenRouterDecisionChecks
         throw new Exception("Malformed/refused decision was accepted.");
     }
 
-    private static void CheckInvalidDistributionCannotSkip(JObject request, JObject reply)
+    private static void CheckInvalidDistributionCannotSkip(DecisionRequest request, JObject reply)
     {
-        JObject question = new()
-        {
-            ["id"] = "invalid",
-            ["title"] = "Invalid distribution",
-            ["question"] = request["question"],
-            ["type"] = "choice",
-            ["options"] = request["options"],
-            ["skipIf"] = "3",
-        };
-        JObject source = new()
-        {
-            ["decision_source"] = new JObject { ["remote"] = true },
-            ["decision_evidence"] = request["evidence"],
-        };
-        List<JObject> records = [];
-        JObject match = DecisionEvaluator
+        DecisionQuestion question = new(
+            "invalid",
+            "Invalid distribution",
+            request.Question,
+            request.Type,
+            request.Options,
+            true,
+            "3"
+        );
+        ChatResult source = RemoteSource(request.Evidence);
+        List<DecisionRecord> records = [];
+        DecisionRecord match = DecisionEvaluator
             .EvaluateAsync(
                 source,
                 new("typesafe/test", [question]),
@@ -537,9 +548,18 @@ internal static class OpenRouterDecisionChecks
         Check(
             match == null
                 && records.Count == 1
-                && (string)records[0]["status"] == "error"
-                && records[0]["answer"] == null,
+                && records[0].Status == "error"
+                && records[0].Result == null,
             "An invalid probability distribution triggered Skip If or counted as an answer."
         );
     }
+
+    private static ChatResult RemoteSource(string evidence) =>
+        ChatResult.Succeeded(
+            evidence,
+            decisionSource: new DecisionSource(
+                evidence, "openrouter", "test/requested", "test/resolved", null, null, null,
+                0, DateTimeOffset.UtcNow.ToString("O")
+            )
+        );
 }

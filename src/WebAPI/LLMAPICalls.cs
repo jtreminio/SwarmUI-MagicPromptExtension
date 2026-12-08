@@ -1,7 +1,7 @@
 using System.Buffers.Text;
 using System.Net.Http;
-using System.Text.Json;
 using MagicPromptExtension.WebAPI.Models;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Accounts;
 using SwarmUI.Backends;
@@ -12,9 +12,68 @@ using static MagicPromptExtension.BackendSchema;
 
 namespace MagicPromptExtension.WebAPI;
 
+internal sealed record ChatPrompt(
+    MessageContent Content,
+    string ModelId,
+    string Action = "prompt",
+    string Thinking = "none"
+);
+
+internal sealed class ChatResult
+{
+    private ChatResult(
+        string response,
+        string error,
+        bool audioInputSent = false,
+        DecisionSource decisionSource = null
+    )
+    {
+        Response = response;
+        Error = error;
+        AudioInputSent = audioInputSent;
+        DecisionSource = decisionSource;
+    }
+
+    internal string Response { get; }
+    internal string Error { get; }
+    internal bool Success => Response != null;
+    internal bool AudioInputSent { get; }
+    internal DecisionSource DecisionSource { get; }
+    internal ModelStats.Receipt StatsReceipt { get; set; }
+
+    internal static ChatResult Succeeded(
+        string response,
+        bool audioInputSent = false,
+        DecisionSource decisionSource = null
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(response);
+        return new(response, null, audioInputSent, decisionSource);
+    }
+
+    internal static ChatResult Failed(string error)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(error);
+        return new(null, error);
+    }
+}
+
 public class LLMAPICalls : MagicPromptAPI
 {
     protected static readonly HttpClient HttpClient = CreateHttpClient();
+
+    private sealed record ModelCatalog(
+        [property: JsonProperty("models")] IReadOnlyList<ModelData> Models = null,
+        [property: JsonIgnore] SettingsResult SettingsResult = null,
+        [property: JsonIgnore] string Error = null
+    )
+    {
+        [JsonProperty("success", Order = -1)]
+        public bool Success => Error is null;
+
+        [JsonProperty("settings")]
+        public JObject Settings => SettingsResult.ToSettingsJson();
+    }
 
     // Disable global timeout; per-request CancellationTokenSource controls timeout instead
     private static HttpClient CreateHttpClient()
@@ -32,70 +91,75 @@ public class LLMAPICalls : MagicPromptAPI
         string baseurl = null
     )
     {
+        ModelCatalog result = await FetchModels(session, backend, baseurl);
+        return result.Success ? JObject.FromObject(result) : CreateErrorResponse(result.Error);
+    }
+
+    internal static async Task<IReadOnlyList<ModelData>> FetchModelRows(Session session) =>
+        (await FetchModels(session)).Models ?? [];
+
+    private static async Task<ModelCatalog> FetchModels(
+        Session session,
+        string backend = null,
+        string baseurl = null
+    )
+    {
         try
         {
             // Get current settings
-            JObject sessionSettings = await SessionSettings.GetMagicPromptSettings();
-            if (!sessionSettings["success"].Value<bool>())
+            SettingsResult sessionSettings = SessionSettings.ReadMagicPromptSettings();
+            if (!sessionSettings.Success)
             {
-                return CreateErrorResponse(
-                    sessionSettings["error"]?.ToString() ?? "Failed to load settings"
-                );
+                return new(Error: sessionSettings.Error ?? "Failed to load settings");
             }
-            JObject settings = sessionSettings["settings"] as JObject;
+            SettingsView settings = sessionSettings.View;
             if (settings == null)
             {
-                return CreateErrorResponse("Configuration not found. Please check your settings.");
+                return new(Error: "Configuration not found. Please check your settings.");
             }
-            settings = (JObject)settings.DeepClone();
             if (!string.IsNullOrEmpty(backend))
             {
                 backend = backend.ToLowerInvariant();
                 if (backend != "openrouter" && backend != "openaiapi")
                 {
-                    return CreateErrorResponse($"Unsupported backend: {backend}");
+                    return new(Error: $"Unsupported backend: {backend}");
                 }
-                settings["backend"] = backend;
+                settings.Backend = backend;
                 if (backend == "openaiapi" && !string.IsNullOrWhiteSpace(baseurl))
                 {
-                    string savedUrl = settings["backends"][backend]["baseurl"]?.ToString();
+                    BackendSettingsView config = settings.GetBackend(backend);
+                    string savedUrl = config.BaseUrl;
                     if (
                         baseurl != savedUrl
                         && session?.User?.HasPermission(MagicPromptPermissions.PermSaveConfig)
                             != true
                     )
                     {
-                        return CreateErrorResponse(
-                            "Changing the model server URL requires permission to save MagicPrompt settings."
+                        return new(
+                            Error: "Changing the model server URL requires permission to save "
+                                + "MagicPrompt settings."
                         );
                     }
-                    settings["backends"][backend]["baseurl"] = baseurl;
+                    config.BaseUrl = baseurl;
                 }
             }
-            string chatBackend = settings["backend"]?.ToString()?.ToLower() ?? "openrouter";
+            string chatBackend = settings.Backend?.ToLower() ?? "openrouter";
             // Get chat models
             List<ModelData> chatModels = await GetModelsForBackend(chatBackend, settings, session);
             if (chatModels == null || !chatModels.Any())
             {
-                return CreateErrorResponse(
-                    $"Failed to fetch models for {chatBackend}. Please check your API key and try again."
+                return new(
+                    Error: $"Failed to fetch models for {chatBackend}. Please check your API key "
+                        + "and try again."
                 );
             }
-            // Create combined response
-            return JObject.FromObject(
-                new
-                {
-                    success = true,
-                    models = chatModels,
-                    settings,
-                }
-            );
+            return new(chatModels, sessionSettings);
         }
         catch (Exception ex)
         {
             Logs.Error($"MagicPromptExtension.LLMAPICalls: Exception occurred: {ex.Message}");
-            return CreateErrorResponse(
-                "Unexpected error while fetching models:\n"
+            return new(
+                Error: "Unexpected error while fetching models:\n"
                     + $"{ex.Message}\n\n"
                     + "Common solutions:\n"
                     + "1. Restart your LLM backend\n"
@@ -106,9 +170,9 @@ public class LLMAPICalls : MagicPromptAPI
         }
     }
 
-    public static async Task<List<ModelData>> GetModelsForBackend(
+    private static async Task<List<ModelData>> GetModelsForBackend(
         string backend,
-        JObject settings,
+        SettingsView settings,
         Session session = null
     )
     {
@@ -168,7 +232,8 @@ public class LLMAPICalls : MagicPromptAPI
         catch (OperationCanceledException)
         {
             Logs.Error(
-                $"MagicPromptExtension.LLMAPICalls: Model listing request was canceled (timeout) for backend {backend} ({endpoint})"
+                "MagicPromptExtension.LLMAPICalls: Model listing request was canceled (timeout) "
+                    + $"for backend {backend} ({endpoint})"
             );
             return [];
         }
@@ -194,29 +259,24 @@ public class LLMAPICalls : MagicPromptAPI
     /// <param name="settings">The current settings object.</param>
     /// <param name="endpointType">The type of endpoint (chat or models)</param>
     /// <returns>The endpoint URL for model listing.</returns>
-    public static string GetEndpoint(string backend, JObject settings, string endpointType)
+    private static string GetEndpoint(string backend, SettingsView settings, string endpointType)
     {
-        JObject backends = settings["backends"] as JObject;
-        if (backends == null)
-        {
-            return string.Empty;
-        }
-        JObject backendConfig = backends[backend] as JObject;
+        BackendSettingsView backendConfig = settings.GetBackend(backend);
         if (backendConfig == null)
         {
             return string.Empty;
         }
-        string baseUrl = backendConfig["baseurl"]?.ToString();
-        JObject endpoints = backendConfig["endpoints"] as JObject;
+        string baseUrl = backendConfig.BaseUrl;
+        JObject endpoints = backendConfig.Endpoints;
         if (string.IsNullOrEmpty(baseUrl) || endpoints == null)
         {
             Logs.Error(
-                $"MagicPromptExtension.LLMAPICalls: Invalid configuration for backend {backend}: BaseUrl={baseUrl}, Endpoints={endpoints}"
+                $"MagicPromptExtension.LLMAPICalls: Invalid configuration for backend {backend}: "
+                    + $"BaseUrl={baseUrl}, Endpoints={endpoints}"
             );
             return string.Empty;
         }
-        string endpoint;
-        endpoint = endpoints[endpointType]?.ToString();
+        string endpoint = backendConfig.GetEndpoint(endpointType);
         if (string.IsNullOrEmpty(endpoint))
         {
             Logs.Error($"{endpointType} endpoint not found for backend {backend}");
@@ -236,10 +296,10 @@ public class LLMAPICalls : MagicPromptAPI
     /// <param name="session">The current user session.</param>
     /// <param name="error">Output parameter for any error message.</param>
     /// <returns>True if configuration was successful, false otherwise.</returns>
-    public static bool ConfigureRequest(
+    internal static bool ConfigureRequest(
         HttpRequestMessage request,
         string backend,
-        JObject settings,
+        SettingsView settings,
         Session session,
         out string error
     )
@@ -264,8 +324,7 @@ public class LLMAPICalls : MagicPromptAPI
             return false;
         }
         // Get backends configuration
-        JObject backends = settings["backends"] as JObject;
-        if (backends == null)
+        if (!settings.HasBackends)
         {
             error = ErrorHandler.FormatErrorMessage(
                 ErrorType.Generic,
@@ -307,7 +366,8 @@ public class LLMAPICalls : MagicPromptAPI
                 // Handle unsupported backend
                 error = ErrorHandler.FormatErrorMessage(
                     ErrorType.Generic,
-                    $"Unsupported LLM backend: {backend}. Please select one of the supported backends: OpenRouter or OpenAI-compatible API (local)."
+                    $"Unsupported LLM backend: {backend}. Please select one of the supported "
+                        + "backends: OpenRouter or OpenAI-compatible API (local)."
                 );
                 return false;
         }
@@ -322,16 +382,15 @@ public class LLMAPICalls : MagicPromptAPI
     /// <summary>Gets the chat timeout and a stable identity for the configured backend endpoint.</summary>
     public static int GetChatBackendTimeoutMs(out string backendIdentity)
     {
-        JObject response = SessionSettings.GetMagicPromptSettings().GetAwaiter().GetResult();
         return GetChatBackendTimeoutMs(
-            response?["settings"] as JObject,
+            SessionSettings.ReadMagicPromptSettings().View,
             out backendIdentity,
             out _
         );
     }
 
     internal static int GetChatBackendTimeoutMs(
-        JObject settings,
+        SettingsView settings,
         out string backendIdentity,
         out string endpoint
     )
@@ -340,7 +399,7 @@ public class LLMAPICalls : MagicPromptAPI
         endpoint = string.Empty;
         try
         {
-            string backend = ((string)settings?["backend"])?.ToLowerInvariant();
+            string backend = settings?.Backend?.ToLowerInvariant();
             if (string.IsNullOrEmpty(backend))
             {
                 return 90_000;
@@ -360,23 +419,17 @@ public class LLMAPICalls : MagicPromptAPI
     }
 
     /// <summary>Gets the timeout value from backend settings, with a fallback default.</summary>
-    public static int GetBackendTimeout(JObject settings, string backend, int defaultTimeout = 60)
+    private static int GetBackendTimeout(
+        SettingsView settings,
+        string backend,
+        int defaultTimeout = 60
+    )
     {
         if (settings == null || string.IsNullOrEmpty(backend))
         {
             return defaultTimeout;
         }
-        JObject backends = settings["backends"] as JObject;
-        if (backends == null)
-        {
-            return defaultTimeout;
-        }
-        JObject backendConfig = backends[backend.ToLower()] as JObject;
-        if (backendConfig == null)
-        {
-            return defaultTimeout;
-        }
-        int? timeout = backendConfig["timeout"]?.Value<int?>();
+        int? timeout = settings.GetBackend(backend.ToLower())?.Timeout;
         if (timeout.HasValue && timeout.Value >= 0)
         {
             return timeout.Value;
@@ -404,7 +457,26 @@ public class LLMAPICalls : MagicPromptAPI
         CancellationToken interruptToken = session?.SessInterrupt.Token ?? CancellationToken.None;
         try
         {
-            return await MagicPromptPhoneHomeInternal(requestData, session, interruptToken);
+            if (requestData != null)
+            {
+                interruptToken.ThrowIfCancellationRequested();
+            }
+
+            string validationError = ReadChatPrompt(requestData, out ChatPrompt prompt);
+            if (validationError != null)
+            {
+                return CreateErrorResponse(validationError);
+            }
+
+            ChatResult result = await MagicPromptPhoneHomeInternal(prompt, session, interruptToken);
+            return result.Success
+                ? JObject.FromObject(
+                    new MagicPromptResponse(
+                        result.Response,
+                        AudioInputSent: result.AudioInputSent ? true : null
+                    )
+                )
+                : CreateErrorResponse(result.Error);
         }
         catch (OperationCanceledException) when (interruptToken.IsCancellationRequested)
         {
@@ -413,71 +485,81 @@ public class LLMAPICalls : MagicPromptAPI
         }
     }
 
-    internal static Task<JObject> MagicPromptPhoneHomeForGeneration(
-        JObject requestData,
+    private static string ReadChatPrompt(JObject requestData, out ChatPrompt prompt)
+    {
+        prompt = null;
+        if (requestData == null)
+        {
+            return "Request data is null";
+        }
+        if (requestData["messageContent"] is not JObject body)
+        {
+            return "Message content is missing";
+        }
+
+        MessageContent content = new()
+        {
+            Text = body["text"]?.ToString(),
+            Instructions = body["instructions"]?.ToString(),
+        };
+        if (body.TryGetValue("audio", out JToken audio))
+        {
+            if (
+                audio is not JObject audioObject
+                || audioObject["data"] is not JValue { Type: JTokenType.String, Value: string data }
+                || audioObject["format"] is not JValue { Type: JTokenType.String, Value: string format }
+                || format is not ("wav" or "mp3")
+                || !Base64.IsValid(data, out int decodedLength)
+                || decodedLength == 0
+            )
+            {
+                return "Audio must contain raw base64 data and a format of wav or mp3.";
+            }
+            content.Audio = new AudioInput(data, format);
+        }
+
+        prompt = new(
+            content,
+            requestData["modelId"]?.ToString(),
+            requestData["action"]?.ToString() ?? "prompt",
+            requestData["thinking"]?.ToString()
+        );
+        return null;
+    }
+
+    internal static Task<ChatResult> MagicPromptPhoneHomeForGeneration(
+        ChatPrompt requestData,
         Session session,
         CancellationToken interruptToken,
         bool includeDecisionSource,
-        JObject settingsResponse
-    )
-    {
-        return MagicPromptPhoneHomeInternal(
+        SettingsResult settingsResponse
+    ) =>
+        MagicPromptPhoneHomeInternal(
             requestData,
             session,
             interruptToken,
             includeDecisionSource,
             settingsResponse
         );
-    }
 
-    private static async Task<JObject> MagicPromptPhoneHomeInternal(
-        JObject requestData,
+    private static async Task<ChatResult> MagicPromptPhoneHomeInternal(
+        ChatPrompt requestData,
         Session session,
         CancellationToken interruptToken,
         bool includeDecisionSource = false,
-        JObject settingsResponse = null
+        SettingsResult settingsResponse = null
     )
     {
         try
         {
-            if (requestData == null)
-            {
-                return CreateErrorResponse("Request data is null");
-            }
             interruptToken.ThrowIfCancellationRequested();
-            if (requestData["messageContent"] is not JObject messageContentToken)
-            {
-                return CreateErrorResponse("Message content is missing");
-            }
-            MessageContent messageContent = new()
-            {
-                Text = messageContentToken["text"]?.ToString(),
-            };
-            if (messageContentToken.TryGetValue("audio", out JToken audio))
-            {
-                if (
-                    audio is not JObject audioObject
-                    || audioObject["data"]
-                        is not JValue { Type: JTokenType.String, Value: string data }
-                    || audioObject["format"]
-                        is not JValue { Type: JTokenType.String, Value: string format }
-                    || format is not ("wav" or "mp3")
-                    || !Base64.IsValid(data, out int decodedLength)
-                    || decodedLength == 0
-                )
-                {
-                    return CreateErrorResponse(
-                        "Audio must contain raw base64 data and a format of wav or mp3."
-                    );
-                }
-                messageContent.Audio = new AudioInput(data, format);
-            }
-            string modelId = requestData["modelId"]?.ToString();
-            string action = requestData["action"]?.ToString()?.ToLower() ?? "prompt";
-            string thinking = NormalizeThinking(requestData["thinking"]?.ToString());
+            MessageContent messageContent = requestData.Content;
+            string modelId = requestData.ModelId;
+            string action = requestData.Action.ToLower();
+            string thinking = NormalizeThinking(requestData.Thinking);
             if (string.IsNullOrWhiteSpace(modelId))
             {
-                return CreateErrorResponse("Model ID is missing");
+                return ChatResult.Failed("Model ID is missing");
             }
             if (
                 action != "random-prompt"
@@ -485,52 +567,46 @@ public class LLMAPICalls : MagicPromptAPI
                 && messageContent.Audio == null
             )
             {
-                return CreateErrorResponse("Message content is missing");
+                return ChatResult.Failed("Message content is missing");
             }
-            // Get current settings
-            JObject sessionSettings =
-                settingsResponse ?? await SessionSettings.GetMagicPromptSettings();
-            if (!sessionSettings["success"].Value<bool>())
+            SettingsResult sessionSettings =
+                settingsResponse ?? SessionSettings.ReadMagicPromptSettings();
+            if (!sessionSettings.Success)
             {
-                Logs.Error(
-                    $"MagicPromptExtension.LLMAPICalls: {sessionSettings["error"]?.ToString() ?? "Failed to load settings"}"
-                );
-                return CreateErrorResponse(
-                    sessionSettings["error"]?.ToString() ?? "Failed to load settings"
-                );
+                string errorMessage = sessionSettings.Error ?? "Failed to load settings";
+                Logs.Error($"MagicPromptExtension.LLMAPICalls: {errorMessage}");
+                return ChatResult.Failed(errorMessage);
             }
-            JObject settings = sessionSettings["settings"] as JObject;
+            SettingsView settings = sessionSettings.View;
             if (settings == null)
             {
-                Logs.Error(
-                    $"MagicPromptExtension.LLMAPICalls: Configuration not found. Please check your settings."
-                );
-                return CreateErrorResponse("Configuration not found. Please check your settings.");
+                const string message = "Configuration not found. Please check your settings.";
+                Logs.Error($"MagicPromptExtension.LLMAPICalls: {message}");
+                return ChatResult.Failed(message);
             }
-            string backend = settings["backend"].ToString().ToLowerInvariant();
-            string clientProvidedInstructions = messageContentToken["instructions"]?.ToString();
+            string backend = settings.Backend.ToLowerInvariant();
+            string clientProvidedInstructions = messageContent.Instructions;
 
             if (string.IsNullOrEmpty(clientProvidedInstructions))
             {
+                InstructionSettingsView instructions = settings.Instructions;
                 clientProvidedInstructions = action switch
                 {
-                    "prompt" => settings["instructions"]?["prompt"]?.ToString() ?? "",
-                    "generate-instruction" => settings["instructions"]
-                        ?["instructiongen"]?.ToString() ?? "",
-                    "random-prompt" => settings["instructions"]?["randomprompt"]?.ToString() ?? "",
-                    _ => settings["instructions"]?["prompt"]?.ToString() ?? "",
+                    "generate-instruction" => instructions?.InstructionGen ?? "",
+                    "random-prompt" => instructions?.RandomPrompt ?? "",
+                    _ => instructions?.Prompt ?? "",
                 };
             }
             messageContent.Instructions = clientProvidedInstructions;
             messageContent.Text = $"{messageContent.Text}";
-            object requestBody;
+            ChatRequest requestBody;
             try
             {
                 requestBody = GetSchemaType(backend, messageContent, modelId, thinking);
             }
             catch (ArgumentException ex)
             {
-                return CreateErrorResponse(ex.Message);
+                return ChatResult.Failed(ex.Message);
             }
             string endpoint = GetEndpoint(backend, settings, "chat");
             if (
@@ -538,18 +614,18 @@ public class LLMAPICalls : MagicPromptAPI
                 || uri.Scheme is not ("http" or "https")
             )
             {
-                return CreateErrorResponse($"Failed to get endpoint for {backend}");
+                return ChatResult.Failed($"Failed to get endpoint for {backend}");
             }
             using HttpRequestMessage request = new(HttpMethod.Post, uri);
             if (!ConfigureRequest(request, backend, settings, session, out string error))
             {
                 Logs.Error($"MagicPromptExtension.LLMAPICalls: {error}");
-                return CreateErrorResponse(error);
+                return ChatResult.Failed(error);
             }
-            string jsonContent = JsonSerializer.Serialize(requestBody);
+            string jsonContent = JsonConvert.SerializeObject(requestBody);
             request.Content = new StringContent(jsonContent, Encoding.UTF8, "application/json");
             ModelStats.Attempt attempt = null;
-            JObject successfulResult = null;
+            ChatResult successfulResult = null;
             string responseContent = null;
             double latency = 0;
             try
@@ -593,9 +669,10 @@ public class LLMAPICalls : MagicPromptAPI
                         backend
                     );
                     Logs.Error(
-                        $"MagicPromptExtension.LLMAPICalls: HTTP {(int)response.StatusCode} error from {backend}: {responseContent}"
+                        $"MagicPromptExtension.LLMAPICalls: HTTP {(int)response.StatusCode} "
+                            + $"error from {backend}: {responseContent}"
                     );
-                    return CreateErrorResponse(formattedError);
+                    return ChatResult.Failed(formattedError);
                 }
                 // Process successful response
                 try
@@ -603,22 +680,20 @@ public class LLMAPICalls : MagicPromptAPI
                     string llmResponse = await DeserializeResponse(response, backend);
                     if (!string.IsNullOrWhiteSpace(llmResponse))
                     {
-                        JObject result = CreateSuccessResponse(
-                            llmResponse,
-                            audioInputSent: messageContent.Audio != null
-                        );
-                        if (includeDecisionSource)
-                        {
-                            DecisionEvaluator.CaptureSource(
-                                result,
+                        DecisionSource decisionSource = includeDecisionSource
+                            ? DecisionEvaluator.CaptureSource(
                                 responseContent,
                                 endpoint,
                                 backend,
                                 modelId,
                                 latency
-                            );
-                        }
-                        successfulResult = result;
+                            )
+                            : null;
+                        successfulResult = ChatResult.Succeeded(
+                            llmResponse,
+                            messageContent.Audio != null,
+                            decisionSource
+                        );
                         return successfulResult;
                     }
                 }
@@ -638,10 +713,10 @@ public class LLMAPICalls : MagicPromptAPI
                     Logs.Error(
                         $"MagicPromptExtension.LLMAPICalls: Error deserializing response: {ex.Message}"
                     );
-                    return CreateErrorResponse(formattedError);
+                    return ChatResult.Failed(formattedError);
                 }
                 // If we reach here, something went wrong with a seemingly successful response
-                return CreateErrorResponse(
+                return ChatResult.Failed(
                     ErrorHandler.FormatErrorMessage(
                         ErrorType.Generic,
                         "Response could not be processed properly",
@@ -658,7 +733,7 @@ public class LLMAPICalls : MagicPromptAPI
                 Logs.Error(
                     $"MagicPromptExtension.LLMAPICalls: Request timed out for backend {backend} ({endpoint})"
                 );
-                return CreateErrorResponse(
+                return ChatResult.Failed(
                     ErrorHandler.FormatErrorMessage(
                         ErrorType.RequestTimeout,
                         $"Request exceeded timeout at {endpoint}",
@@ -669,9 +744,10 @@ public class LLMAPICalls : MagicPromptAPI
             catch (OperationCanceledException)
             {
                 Logs.Error(
-                    $"MagicPromptExtension.LLMAPICalls: Request canceled (timeout) for backend {backend} ({endpoint})"
+                    "MagicPromptExtension.LLMAPICalls: Request canceled (timeout) "
+                        + $"for backend {backend} ({endpoint})"
                 );
-                return CreateErrorResponse(
+                return ChatResult.Failed(
                     ErrorHandler.FormatErrorMessage(
                         ErrorType.RequestTimeout,
                         $"Request canceled due to timeout at {endpoint}",
@@ -682,7 +758,7 @@ public class LLMAPICalls : MagicPromptAPI
             catch (HttpRequestException ex)
             {
                 Logs.Error($"MagicPromptExtension.LLMAPICalls: HTTP request error: {ex.Message}");
-                return CreateErrorResponse(
+                return ChatResult.Failed(
                     ErrorHandler.FormatErrorMessage(ErrorType.HttpRequestError, ex.Message, backend)
                 );
             }
@@ -691,7 +767,7 @@ public class LLMAPICalls : MagicPromptAPI
                 Logs.Error(
                     $"MagicPromptExtension.LLMAPICalls: Error in MagicPromptPhoneHome: {ex.Message}"
                 );
-                return CreateErrorResponse(
+                return ChatResult.Failed(
                     ErrorHandler.FormatErrorMessage(ErrorType.GenericException, ex.Message, backend)
                 );
             }
@@ -717,7 +793,7 @@ public class LLMAPICalls : MagicPromptAPI
             Logs.Error(
                 $"MagicPromptExtension.LLMAPICalls: Error in MagicPromptPhoneHome: {ex.Message}"
             );
-            return CreateErrorResponse(
+            return ChatResult.Failed(
                 ErrorHandler.FormatErrorMessage(ErrorType.GenericException, ex.Message, "unknown")
             );
         }

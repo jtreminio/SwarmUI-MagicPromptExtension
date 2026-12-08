@@ -2,9 +2,11 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LiteDB;
-using Newtonsoft.Json.Linq;
+using MagicPromptExtension.WebAPI;
 using SwarmUI.Core;
 using SwarmUI.Utils;
+using JsonPropertyAttribute = Newtonsoft.Json.JsonPropertyAttribute;
+using NullValueHandling = Newtonsoft.Json.NullValueHandling;
 
 namespace MagicPromptExtension;
 
@@ -21,9 +23,34 @@ internal static class ModelStats
         long Revision
     );
 
-    private sealed record Usage(BsonDocument Record, decimal? Cost);
+    internal sealed record Row(
+        [property: JsonProperty("provider")] string Provider,
+        [property: JsonProperty("model")] string Model,
+        [property: JsonProperty("completed")] long Completed,
+        [property: JsonProperty("errors")] long Errors,
+        [property: JsonProperty("latency_ms", NullValueHandling = NullValueHandling.Include)]
+            double? LatencyMs,
+        [property: JsonProperty("skip_completed")] long SkipCompleted,
+        [property: JsonProperty("skipped")] long Skipped,
+        [property: JsonProperty("response_cost_count")] long ResponseCostCount,
+        [property: JsonProperty(
+            "response_cost_total",
+            NullValueHandling = NullValueHandling.Include
+        )]
+            decimal? ResponseCostTotal,
+        [property: JsonProperty("skipped_cost_count")] long SkippedCostCount,
+        [property: JsonProperty(
+            "skipped_cost_total",
+            NullValueHandling = NullValueHandling.Include
+        )]
+            decimal? SkippedCostTotal,
+        [property: JsonProperty("recent_skip_completed")] int RecentSkipCompleted,
+        [property: JsonProperty("recent_skipped")] int RecentSkipped
+    );
 
-    private sealed class Receipt(Attempt attempt, Usage usage)
+    internal sealed record Usage(BsonDocument Record, decimal? Cost);
+
+    internal sealed class Receipt(Attempt attempt, Usage usage)
     {
         internal readonly Attempt Attempt = attempt;
         internal readonly Usage Usage = usage;
@@ -66,7 +93,7 @@ internal static class ModelStats
     internal static void CompleteAttempt(
         Attempt attempt,
         double? latencyMs,
-        JObject fetched,
+        ChatResult fetched,
         string responseJson
     )
     {
@@ -103,7 +130,7 @@ internal static class ModelStats
         );
         if (committed && latencyMs.HasValue && fetched != null)
         {
-            fetched.AddAnnotation(new Receipt(attempt, usage));
+            fetched.StatsReceipt = new Receipt(attempt, usage);
         }
     }
 
@@ -158,8 +185,8 @@ internal static class ModelStats
                 }
                 catch (InvalidOperationException)
                 {
-                    // System.Text.Json rejects incomplete UTF-16 even when the prompt parser accepts it.
-                    // Optional response identity must never discard valid usage or fail generation.
+                    // System.Text.Json rejects incomplete UTF-16 that the prompt parser accepts.
+                    // Keep the usable response and usage when optional identity is malformed.
                 }
             }
             return new Usage(record, cost);
@@ -282,10 +309,8 @@ internal static class ModelStats
     private static decimal Cost(BsonDocument row, string field) =>
         row[field].IsNull ? 0m : row[field].AsDecimal;
 
-    private static JToken ReadCost(BsonDocument row, string field) =>
-        row.ContainsKey(field) && row[field].IsNull
-            ? JValue.CreateNull()
-            : new JValue(Cost(row, field));
+    private static decimal? ReadCost(BsonDocument row, string field) =>
+        row.ContainsKey(field) && row[field].IsNull ? null : Cost(row, field);
 
     private static void AddCost(BsonDocument row, string field, decimal cost)
     {
@@ -313,10 +338,10 @@ internal static class ModelStats
         }
     }
 
-    internal static void RecordSkipIf(JObject fetched, bool skipped)
+    internal static void RecordSkipIf(ChatResult fetched, bool skipped)
     {
         // The in-memory receipt is issued only after committing this response's successful attempt.
-        Receipt receipt = fetched.Annotation<Receipt>();
+        Receipt receipt = fetched.StatsReceipt;
         if (receipt == null || Interlocked.Exchange(ref receipt.Used, 1) != 0)
         {
             return;
@@ -349,7 +374,7 @@ internal static class ModelStats
                 {
                     if (row["response_cost_total"].IsNull)
                     {
-                        // A previously overflowing combined total may fit once this response is separated.
+                        // Each cohort may fit after separating a response from the combined total.
                         RebuildDollarCohorts(row, records);
                     }
                     else
@@ -423,19 +448,19 @@ internal static class ModelStats
             ["skipped_cost_total"] = 0m,
         };
 
-    internal static JArray Read()
+    internal static Row[] Read()
     {
         lock (DatabaseLock)
         {
             using LiteDatabase database = Open(DatabasePath);
             database.BeginTrans();
-            JArray stats = Read(database);
+            Row[] stats = Read(database);
             Commit(database);
             return stats;
         }
     }
 
-    internal static JArray Reset(string provider, string model)
+    internal static Row[] Reset(string provider, string model)
     {
         lock (DatabaseLock)
         {
@@ -446,7 +471,7 @@ internal static class ModelStats
             long revision = models.FindById(key)?["revision"].AsInt64 ?? 0;
             models.Upsert(NewRow(key, provider, model, checked(revision + 1)));
             database.GetCollection("usage").DeleteMany(Query.EQ("model_key", key));
-            JArray stats = Read(database);
+            Row[] stats = Read(database);
             Commit(database);
             return stats;
         }
@@ -460,43 +485,38 @@ internal static class ModelStats
         }
     }
 
-    private static JArray Read(LiteDatabase database)
+    private static Row[] Read(LiteDatabase database)
     {
         ILiteCollection<BsonDocument> models = database.GetCollection("models");
         ILiteCollection<BsonDocument> records = database.GetCollection("usage");
-        return new(
-            models
-                .FindAll()
-                .ToArray()
-                .Select(row =>
+        return models
+            .FindAll()
+            .ToArray()
+            .Select(row =>
+            {
+                if (EnsureDollarCohorts(row, records))
                 {
-                    if (EnsureDollarCohorts(row, records))
-                    {
-                        models.Update(row);
-                    }
+                    models.Update(row);
+                }
 
-                    long completed = row["completed"].AsInt64;
-                    BsonArray recent = row["recent_skip_outcomes"] as BsonArray;
-                    return new JObject
-                    {
-                        ["provider"] = row["provider"].AsString,
-                        ["model"] = row["model"].AsString,
-                        ["completed"] = completed,
-                        ["errors"] = row["errors"].AsInt64,
-                        ["latency_ms"] =
-                            completed == 0
-                                ? JValue.CreateNull()
-                                : new JValue(row["latency_total_ms"].AsDouble / completed),
-                        ["skip_completed"] = row["skip_completed"].AsInt64,
-                        ["skipped"] = row["skipped"].AsInt64,
-                        ["response_cost_count"] = Count(row, "response_cost_count"),
-                        ["response_cost_total"] = ReadCost(row, "response_cost_total"),
-                        ["skipped_cost_count"] = Count(row, "skipped_cost_count"),
-                        ["skipped_cost_total"] = ReadCost(row, "skipped_cost_total"),
-                        ["recent_skip_completed"] = recent?.Count ?? 0,
-                        ["recent_skipped"] = recent?.Count(outcome => outcome.AsBoolean) ?? 0,
-                    };
-                })
-        );
+                long completed = row["completed"].AsInt64;
+                BsonArray recent = row["recent_skip_outcomes"] as BsonArray;
+                return new Row(
+                    Provider: row["provider"].AsString,
+                    Model: row["model"].AsString,
+                    Completed: completed,
+                    Errors: row["errors"].AsInt64,
+                    LatencyMs: completed == 0 ? null : row["latency_total_ms"].AsDouble / completed,
+                    SkipCompleted: row["skip_completed"].AsInt64,
+                    Skipped: row["skipped"].AsInt64,
+                    ResponseCostCount: Count(row, "response_cost_count"),
+                    ResponseCostTotal: ReadCost(row, "response_cost_total"),
+                    SkippedCostCount: Count(row, "skipped_cost_count"),
+                    SkippedCostTotal: ReadCost(row, "skipped_cost_total"),
+                    RecentSkipCompleted: recent?.Count ?? 0,
+                    RecentSkipped: recent?.Count(outcome => outcome.AsBoolean) ?? 0
+                );
+            })
+            .ToArray();
     }
 }

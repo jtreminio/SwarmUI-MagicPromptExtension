@@ -62,7 +62,8 @@ internal static class ModelStatsChecks
             await CheckPromptModelPreferences();
             await CheckGroupGenerationAndReuse(provider, baseUrl);
             Console.WriteLine(
-                "MagicPrompt model stats storage, transport, tags, decision outcomes, resets, and API checks passed."
+                "MagicPrompt model stats storage, transport, tags, decision outcomes, "
+                    + "resets, and API checks passed."
             );
         }
         finally
@@ -81,7 +82,7 @@ internal static class ModelStatsChecks
     private static async Task CheckIdentityAndLatency(HttpListener listener, string baseUrl)
     {
         const string model = "Requested/Model";
-        Task<JObject> pending = Send(baseUrl, model);
+        Task<ChatResult> pending = Send(baseUrl, model);
         HttpListenerContext call = await Receive(listener);
         byte[] payload = Encoding.UTF8.GetBytes(Reply);
         call.Response.ContentLength64 = payload.Length;
@@ -91,7 +92,7 @@ internal static class ModelStatsChecks
         await call.Response.OutputStream.WriteAsync(payload.AsMemory(1));
         call.Response.Close();
         Check(
-            (bool?)(await pending)["success"] == true,
+            (await pending).Success,
             "The local provider's delayed body must still be usable."
         );
         JToken first = Counts(await Read(), model, completed: 1);
@@ -118,7 +119,8 @@ internal static class ModelStatsChecks
         Counts(rows, model, completed: 1, provider: "openrouter");
         Check(
             rows.Count == 3 && rows.All(row => (string)row["model"] != "routed-alias"),
-            "Attribution must use the exact request ID and provider, independent of the response's model alias."
+            "Attribution must use the exact request ID and provider, "
+                + "independent of the response's model alias."
         );
 
         string longId = " model " + new string('x', 1024) + " ";
@@ -136,7 +138,7 @@ internal static class ModelStatsChecks
             "{\"id\":\"gen-fixture\",\"model\":\"routed-cost-model\",\"choices\":[{\"message\":{\"content\":\"Test provider prompt\"}}],\"usage\":"
             + rawUsage
             + "}";
-        async Task<JObject> Complete(
+        async Task<ChatResult> Complete(
             string rawUsage,
             bool decision = true,
             string requested = model,
@@ -150,18 +152,18 @@ internal static class ModelStatsChecks
 
         // Old rows have only historical counters; a new charge must not use that old denominator.
         await ReplyTo(listener, Send(baseUrl, model, provider: "openrouter"));
-        JObject skipped = await Complete(usage);
+        ChatResult skipped = await Complete(usage);
         JToken row = Counts(await Read(), model, completed: 2, provider: "openrouter");
         Check(
             (long?)row["response_cost_count"] == 1
                 && (decimal?)row["response_cost_total"] == 0.002m,
             "A new reported charge must be recorded independently of historical completions."
         );
-        JObject passed = await Complete(
+        ChatResult passed = await Complete(
             """{"cost":0.008,"prompt_tokens":11,"completion_tokens":10,"total_tokens":21}"""
         );
-        JObject free = await Complete("""{"cost":0,"prompt_tokens":1}""");
-        JObject unknown = await Complete("""{"prompt_tokens":10}""");
+        ChatResult free = await Complete("""{"cost":0,"prompt_tokens":1}""");
+        ChatResult unknown = await Complete("""{"prompt_tokens":10}""");
         ModelStats.RecordSkipIf(skipped, true);
         ModelStats.RecordSkipIf(skipped, true);
         ModelStats.RecordSkipIf(passed, false);
@@ -180,7 +182,8 @@ internal static class ModelStatsChecks
                 && (decimal?)row["response_cost_total"] == 0.008m
                 && (long?)row["skipped_cost_count"] == 1
                 && (decimal?)row["skipped_cost_total"] == 0.002m,
-            "Non-skipped and skipped estimates must have disjoint counts and charges (250 versus 500 per dollar)."
+            "Non-skipped and skipped estimates must have disjoint counts "
+                + "and charges (250 versus 500 per dollar)."
         );
         // Simulate the previous release: reconstruct the separated cohorts from stored usage once.
         using (
@@ -214,7 +217,7 @@ internal static class ModelStatsChecks
                 && (decimal?)row["skipped_cost_total"] == 0.002m,
             "Previously recorded usage must migrate without a reset or including unknown-price history."
         );
-        JObject withoutChecks = await Complete("""{"cost":0.012}""", decision: false);
+        await Complete("""{"cost":0.012}""", decision: false);
         row = (await Read()).Single(item => (string)item["model"] == model);
         Check(
             (long?)row["response_cost_count"] == 3
@@ -236,7 +239,8 @@ internal static class ModelStatsChecks
                 && raw["status"].AsString == "completed"
                 && raw["skipped"].AsBoolean
                 && raw["received_at_utc"].IsDateTime,
-            "Raw usage must retain precision, exact requested identity, response identity, timestamp and resolved skip outcome."
+            "Raw usage must retain precision, exact requested identity, "
+                + "response identity, timestamp and resolved skip outcome."
         );
         Check(
             records.All(record =>
@@ -253,13 +257,13 @@ internal static class ModelStatsChecks
                 field == "id"
                     ? Priced(usage).Replace("gen-fixture", @"\uD800")
                     : Priced(usage).Replace("routed-cost-model", @"\uD800");
-            JObject result = await ReplyTo(
+            ChatResult result = await ReplyTo(
                 listener,
                 Send(baseUrl, "cost/metadata-" + field, provider: "openrouter"),
                 malformed
             );
             Check(
-                (bool?)result["success"] == true
+                result.Success
                     && UsageRows("cost/metadata-" + field).Single()["usage_json"].AsString == usage,
                 "An invalid optional provider "
                     + field
@@ -277,24 +281,25 @@ internal static class ModelStatsChecks
             }
 
             string requested = "cost/property-name-" + insideUsage;
-            JObject result = await ReplyTo(
+            ChatResult result = await ReplyTo(
                 listener,
                 Send(baseUrl, requested, provider: "openrouter"),
                 malformed
             );
             Check(
-                (bool?)result["success"] == true
+                result.Success
                     && UsageRows(requested).Single()["usage_json"].AsString == rawUsage
                     && (decimal?)
                         Counts(await Read(), requested, completed: 1, provider: "openrouter")[
                             "response_cost_total"
                         ] == 0.002m,
-                "An invalid unrelated property name must not fail generation or discard valid raw usage and cost."
+                "An invalid unrelated property name must not fail generation "
+                    + "or discard valid raw usage and cost."
             );
         }
 
         // Unrepresentable totals are unknown; their raw records and successful outcomes still count.
-        JObject[] overflow = new JObject[3];
+        ChatResult[] overflow = new ChatResult[3];
         for (int i = 0; i < overflow.Length; i++)
         {
             overflow[i] = await Complete(
@@ -319,7 +324,8 @@ internal static class ModelStatsChecks
                 && UsageRows("cost/overflow").Length == 3
                 && (long?)overflowRow["response_cost_count"] == 2
                 && (long?)overflowRow["skipped_cost_count"] == 1,
-            "Overflowing cost sums must become unavailable without dropping counters, raw usage or subsequent outcomes."
+            "Overflowing cost sums must become unavailable without dropping "
+                + "counters, raw usage or subsequent outcomes."
         );
 
         // Separate representable groups must survive temporary combined overflow or rounding.
@@ -333,7 +339,7 @@ internal static class ModelStatsChecks
         {
             string transferModel = "cost/transfer-" + large;
             await Complete("""{"cost":0.002}""", decision: false, requested: transferModel);
-            JObject expensiveSkip = await Complete(
+            ChatResult expensiveSkip = await Complete(
                 "{\"cost\":" + large + "}",
                 requested: transferModel
             );
@@ -354,13 +360,13 @@ internal static class ModelStatsChecks
         // Optional and malformed charges must not break prompt generation or appear free.
         foreach (string invalid in new[] { "null", "-1", "\"0.01\"", "1e100", "1e-100", "true" })
         {
-            JObject result = await Complete(
+            ChatResult result = await Complete(
                 "{\"cost\":" + invalid + ",\"prompt_tokens\":5}",
                 decision: false,
                 requested: "cost/invalid"
             );
             Check(
-                (bool?)result["success"] == true,
+                result.Success,
                 "An invalid charge must not affect the generated prompt."
             );
         }
@@ -398,13 +404,13 @@ internal static class ModelStatsChecks
         // A billed response rejected by the parser retains usage, but is not a completed response.
         string truncated = Priced(usage)
             .Replace("\"message\":", "\"finish_reason\":\"length\",\"message\":");
-        JObject failed = await ReplyTo(
+        ChatResult failed = await ReplyTo(
             listener,
             Send(baseUrl, "cost/failed", provider: "openrouter"),
             truncated
         );
         Check(
-            failed["error"] != null
+            !failed.Success
                 && (long?)
                     Counts(await Read(), "cost/failed", errors: 1, provider: "openrouter")[
                         "response_cost_count"
@@ -413,19 +419,25 @@ internal static class ModelStatsChecks
             "Billed parser failures must retain raw usage without entering completed-response estimates."
         );
 
-        JObject lateDecision = await Complete(usage);
-        Task<JObject> pending = Send(baseUrl, model, decisionSource: true, provider: "openrouter");
+        ChatResult lateDecision = await Complete(usage);
+        Task<ChatResult> pending = Send(
+            baseUrl,
+            model,
+            decisionSource: true,
+            provider: "openrouter"
+        );
         HttpListenerContext inflight = await Receive(listener);
         await Reset("openrouter", model);
         ModelStats.RecordSkipIf(lateDecision, true);
-        JObject lateResponse = await ReplyTo(inflight, pending, Priced(usage));
+        ChatResult lateResponse = await ReplyTo(inflight, pending, Priced(usage));
         ModelStats.RecordSkipIf(lateResponse, true);
         Check(
             UsageRows(model).Length == 0
                 && UsageRows("cost/precision").Length == 1
                 && (long?)Counts(await Read(), model, provider: "openrouter")["response_cost_count"]
                     == 0,
-            "Reset must clear only this model's usage and prevent late responses or decisions resurrecting it."
+            "Reset must clear only this model's usage and prevent late responses "
+                + "or decisions resurrecting it."
         );
         await Complete(usage, false);
         Check(
@@ -452,7 +464,7 @@ internal static class ModelStatsChecks
         Program.Sessions.GenericSharedUser.SaveGenericData(
             "magicprompt",
             "config",
-            Settings(baseUrl)["settings"].ToString()
+            Settings(baseUrl).Settings.ToString()
         );
         foreach (string action in new[] { "prompt", "random-prompt", "generate-instruction" })
         {
@@ -559,7 +571,7 @@ internal static class ModelStatsChecks
         Program.Sessions.GenericSharedUser.SaveGenericData(
             "magicprompt",
             "config",
-            Settings(baseUrl)["settings"].ToString()
+            Settings(baseUrl).Settings.ToString()
         );
         const string prompt =
             "<mpprompt|model=groups/base:base><mpprompt|group=skip:unused>"
@@ -661,7 +673,8 @@ internal static class ModelStatsChecks
                         ["3"] = "Video",
                     }
                 ),
-            "Resuming must consume the reuse marker, preserve the layout and add only the outstanding selected response."
+            "Resuming must consume the reuse marker, preserve the layout "
+                + "and add only the outstanding selected response."
         );
 
         foreach (string filter in new[] { "skip", "" })
@@ -750,7 +763,8 @@ internal static class ModelStatsChecks
 
         const string fallbackPrompt =
             "<mpprompt|group=audio:usable><mpprompt|group=base:fallback>"
-            + "<mpprompt|group=visual:<mpresponse[1]> direct><mpprompt|group=video:<mpresponse:2> indirect>";
+            + "<mpprompt|group=visual:<mpresponse[1]> direct>"
+            + "<mpprompt|group=video:<mpresponse:2> indirect>";
         var fallback = Input("", 51, source: fallbackPrompt);
         T2IParamTypes.ApplyParameter("mponerror", "fallback", fallback);
         T2IParamTypes.ApplyParameter("mppostfilter", "\"fallback=filtered\"", fallback);
@@ -809,7 +823,8 @@ internal static class ModelStatsChecks
         Check(
             ungroupedMetadata["mp_responses"] is JObject { Count: 0 }
                 && ungroupedMetadata["mp_response_layout"]?.Type == JTokenType.String,
-            "An active filter that excludes all ungrouped tags must store an empty response map and its layout."
+            "An active filter that excludes all ungrouped tags must store "
+                + "an empty response map and its layout."
         );
 
         var ungroupedResume = Input("", 53, ungroupedMetadata, "<mpprompt:unused>");
@@ -845,7 +860,8 @@ internal static class ModelStatsChecks
             empty.Get(T2IParamTypes.Prompt) == ""
                 && emptyMeta["mp_responses"] is JObject { Count: 0 }
                 && emptyMeta["mp_response_layout"]?.Type == JTokenType.String,
-            "Ordinary generation with no matching group must neither call the provider nor inject old responses."
+            "Ordinary generation with no matching group must neither call "
+                + "the provider nor inject old responses."
         );
 
         const string wildcard = "group-layout-fixture";
@@ -885,20 +901,61 @@ internal static class ModelStatsChecks
     private static async Task CheckCatalogExclusion(HttpListener listener, string baseUrl)
     {
         JArray before = await Read();
-        Task<List<ModelData>> pending = LLMAPICalls.GetModelsForBackend(
-            Local,
-            (JObject)Settings(baseUrl)["settings"]
-        );
+        Task<JObject> pending = LLMAPICalls.GetMagicPromptModels(null);
         HttpListenerContext listing = await Receive(listener);
         Check(
             listing.Request.HttpMethod == "GET" && listing.Request.Url.AbsolutePath == "/v1/models",
             "Expected a catalog GET."
         );
         await Respond(listing, """{"data":[{"id":"catalog/only"}]}""");
+        JObject catalog = await pending.WaitAsync(Deadline);
         Check(
-            (await pending.WaitAsync(Deadline)).Single().Model == "catalog/only"
+            (bool?)catalog["success"] == true
+                && (string)catalog["models"]?.Single()["model"] == "catalog/only"
+                && (string)catalog["settings"]?["backends"]?[Local]?["baseurl"] == baseUrl
+                && (string)catalog["settings"]?["decisions"]?["questions"]?[0]?["id"] == "refusal",
+            "The catalog endpoint must return rows and the normalized settings used to fetch them."
+        );
+
+        ModelListProvider.InvalidateCache();
+        Task<List<string>> failed = Task.Run(() => ModelListProvider.GetModelList(null));
+        await Respond(await Receive(listener), "{}", status: 503);
+        Check(
+            (await failed.WaitAsync(Deadline)).SequenceEqual(["loading///loading"])
+                && (await Task.Run(() => ModelListProvider.GetModelList(null)).WaitAsync(Deadline))
+                    .SequenceEqual(["loading///loading"]),
+            "A failed dropdown fetch must cache its placeholder until a refresh."
+        );
+
+        ModelListProvider.InvalidateCache();
+        Task<List<string>> superseded = Task.Run(() => ModelListProvider.GetModelList(null));
+        HttpListenerContext oldListing = await Receive(listener);
+        const string favorite = "catalog/refreshed";
+        JObject saved = await SessionSettings.ChangeMagicPromptModelPreference(
+            Local,
+            favorite,
+            "favoritedModels",
+            enabled: true
+        );
+        Check((bool?)saved["success"] == true, "Expected the preference save to invalidate the cache.");
+        await Respond(oldListing, """{"data":[{"id":"catalog/stale"}]}""");
+        Check(
+            (await superseded.WaitAsync(Deadline)).SequenceEqual(["loading///loading"]),
+            "An in-flight catalog fetch must not repopulate a cache invalidated by a settings save."
+        );
+
+        Task<List<string>> refreshed = Task.Run(() => ModelListProvider.GetModelList(null));
+        await Respond(await Receive(listener), """{"data":[{"id":"catalog/refreshed"}]}""");
+        Check(
+            (await refreshed.WaitAsync(Deadline)).Single() == "catalog/refreshed///catalog/refreshed ‧ —"
                 && JToken.DeepEquals(before, await Read()),
-            "A catalog request must return models without changing originating request counts."
+            "A refreshed dropdown must return model labels without changing request counts."
+        );
+        await SessionSettings.ChangeMagicPromptModelPreference(
+            Local,
+            favorite,
+            "favoritedModels",
+            enabled: false
         );
     }
 
@@ -928,24 +985,23 @@ internal static class ModelStatsChecks
         )
         {
             Check(
-                (bool?)(await ReplyTo(listener, Send(baseUrl, model), json, status))["success"]
-                    == false,
+                !(await ReplyTo(listener, Send(baseUrl, model), json, status)).Success,
                 "An HTTP error or unusable response must fail the provider attempt."
             );
         }
-        Task<JObject> timedOut = Send(baseUrl, model, timeout: 1);
+        Task<ChatResult> timedOut = Send(baseUrl, model, timeout: 1);
         HttpListenerContext timeout = await Receive(listener);
         timeout.Response.ContentLength64 = 100;
         await timeout.Response.OutputStream.WriteAsync(new byte[] { (byte)'{' });
         await timeout.Response.OutputStream.FlushAsync();
         Check(
-            (bool?)(await timedOut.WaitAsync(Deadline))["success"] == false,
+            !(await timedOut.WaitAsync(Deadline)).Success,
             "The timeout must cover an incomplete response body."
         );
         timeout.Response.Abort();
 
         Check(
-            (bool?)(await Send(UnusedLoopbackUrl(), model))["success"] == false,
+            !(await Send(UnusedLoopbackUrl(), model)).Success,
             "A refused connection must fail the provider attempt."
         );
         Check(
@@ -954,29 +1010,27 @@ internal static class ModelStatsChecks
         );
 
         using CancellationTokenSource interrupt = new();
-        Task<JObject> pending = Send(baseUrl, "test/cancelled", interrupt.Token);
+        Task<ChatResult> pending = Send(baseUrl, "test/cancelled", interrupt.Token);
         HttpListenerContext waiting = await Receive(listener);
         interrupt.Cancel();
         await ExpectCancelled(pending);
         waiting.Response.Abort();
         await ExpectCancelled(Send(baseUrl, "test/pre-cancelled", interrupt.Token));
         Check(
-            (bool?)(await Send("relative-endpoint", "test/misconfigured"))["success"] == false,
+            !(await Send("relative-endpoint", "test/misconfigured")).Success,
             "Relative provider endpoints must be rejected."
         );
         Check(
-            (bool?)(await Send("ftp://localhost", "test/misconfigured"))["success"] == false,
+            !(await Send("ftp://localhost", "test/misconfigured")).Success,
             "Unsupported provider URL schemes must be rejected."
         );
         Check(
-            (bool?)(await Send(baseUrl, "test/misconfigured", timeout: int.MaxValue))["success"]
-                == false,
+            !(await Send(baseUrl, "test/misconfigured", timeout: int.MaxValue)).Success,
             "An unsupported timeout must fail before dispatch."
         );
         Program.Sessions.GenericSharedUser.SaveGenericData("openrouter_api", "key", "");
         Check(
-            (bool?)(await Send(baseUrl, "test/misconfigured", provider: "openrouter"))["success"]
-                == false,
+            !(await Send(baseUrl, "test/misconfigured", provider: "openrouter")).Success,
             "A missing required provider key must fail before dispatch."
         );
         Check(
@@ -988,6 +1042,21 @@ internal static class ModelStatsChecks
         );
     }
 
+    private static ChatResult WithRemoteEvidence(ChatResult fetched, string model)
+    {
+        // Pair fixture evidence with the real receipt while generation remains remote-only.
+        DecisionSource source = DecisionEvaluator.CaptureSource(
+            Reply,
+            "https://openrouter.ai",
+            Local,
+            model,
+            1
+        );
+        ChatResult result = ChatResult.Succeeded(fetched.Response, fetched.AudioInputSent, source);
+        result.StatsReceipt = fetched.StatsReceipt;
+        return result;
+    }
+
     private static async Task CheckDecisionOutcomes(HttpListener listener, string baseUrl)
     {
         const string model = "test/with-decisions";
@@ -995,55 +1064,46 @@ internal static class ModelStatsChecks
             "test/private-evaluator",
             [Question("plain", ""), Question("one", "yes"), Question("two", "no")]
         );
-        async Task<JObject> Fetch()
+        async Task<ChatResult> Fetch()
         {
-            JObject fetched = await ReplyTo(listener, Send(baseUrl, model, decisionSource: true));
-            // Eligibility remains remote-only. Use the real originating receipt with fixture decision evidence.
-            DecisionEvaluator.CaptureSource(
-                fetched,
-                Reply,
-                "https://openrouter.ai",
-                Local,
-                model,
-                1
-            );
-            return fetched;
+            ChatResult fetched = await ReplyTo(listener, Send(baseUrl, model, decisionSource: true));
+            return WithRemoteEvidence(fetched, model);
         }
 
-        JObject completed = await Fetch();
+        ChatResult completed = await Fetch();
         await Evaluate(
             completed,
             selection,
             (request, _) =>
-                (string)request["question"] == "plain"
+                request.Question == "plain"
                     ? FailedCheck()
-                    : Answer((string)request["question"] == "two")
+                    : Answer(request.Question == "two")
         );
         Counts(await Read(), model, completed: 1, skipCompleted: 1);
         await Evaluate(completed, selection, (_, _) => Answer(true));
         Counts(await Read(), model, completed: 1, skipCompleted: 1);
 
-        JObject missing = await Fetch();
+        ChatResult missing = await Fetch();
         await Evaluate(
             missing,
             selection,
-            (request, _) => (string)request["question"] == "one" ? FailedCheck() : Answer(true)
+            (request, _) => request.Question == "one" ? FailedCheck() : Answer(true)
         );
         Counts(await Read(), model, completed: 2, skipCompleted: 1);
 
-        JObject matches = await Fetch();
-        JObject match = await Evaluate(
+        ChatResult matches = await Fetch();
+        DecisionRecord match = await Evaluate(
             matches,
             selection,
-            (request, _) => (string)request["question"] == "one" ? FailedCheck() : Answer(false)
+            (request, _) => request.Question == "one" ? FailedCheck() : Answer(false)
         );
         Check(
-            (string)match?["decision"]?["id"] == "two",
+            match?.Definition.Id == "two",
             "A negative Skip If rule must still match after an earlier eligible error."
         );
         Counts(await Read(), model, completed: 3, skipCompleted: 2, skipped: 1);
 
-        JObject cancelled = await Fetch();
+        ChatResult cancelled = await Fetch();
         using CancellationTokenSource interrupt = new();
         int checks = 0;
         DecisionEvaluator.Selection cancellationOrder = new(
@@ -1068,7 +1128,7 @@ internal static class ModelStatsChecks
         Check(checks == 2, "Cancellation must leave a later eligible question unattempted.");
         Counts(await Read(), model, completed: 4, skipCompleted: 2, skipped: 1);
 
-        JObject noRule = await Fetch();
+        ChatResult noRule = await Fetch();
         await Evaluate(
             noRule,
             new(selection.Evaluator, [Question("plain", "")]),
@@ -1076,32 +1136,33 @@ internal static class ModelStatsChecks
         );
         Counts(await Read(), model, completed: 5, skipCompleted: 2, skipped: 1);
 
-        JObject invalidRules = await Fetch();
-        JObject staleChoice = Question("choice", "Removed option");
-        staleChoice["type"] = "choice";
-        staleChoice["options"] = new JArray("Accepted", "Declined");
+        ChatResult invalidRules = await Fetch();
+        DecisionQuestion staleChoice = Question(
+            "choice",
+            "Removed option",
+            type: "choice",
+            options: ["Accepted", "Declined"]
+        );
         await Evaluate(
             invalidRules,
             new(selection.Evaluator, [Question("invalid", "maybe"), staleChoice]),
             (request, _) =>
                 Task.FromResult(
-                    new JObject
-                    {
-                        ["evaluator_model"] = selection.Evaluator,
-                        ["answer"] =
-                            (string)request["question"] == "invalid"
-                                ? new JValue(false)
-                                : new JValue("Accepted"),
-                    }
+                    new DecisionResult(
+                        request.Question == "invalid"
+                            ? new DecisionAnswer.YesNo(false)
+                            : new DecisionAnswer.Choice("Accepted"),
+                        selection.Evaluator
+                    )
                 )
         );
         Counts(await Read(), model, completed: 6, skipCompleted: 2, skipped: 1);
         Recent(await Read(), model, completed: 2, skipped: 1);
 
-        JObject preReset = await Fetch();
+        ChatResult preReset = await Fetch();
         TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task<JObject> evaluating = Evaluate(
+        Task<DecisionRecord> evaluating = Evaluate(
             preReset,
             new(selection.Evaluator, [Question("one", "yes")]),
             async (_, _) =>
@@ -1131,15 +1192,8 @@ internal static class ModelStatsChecks
         );
         for (int i = 0; i < 105; i++)
         {
-            JObject fetched = await ReplyTo(listener, Send(baseUrl, model, decisionSource: true));
-            DecisionEvaluator.CaptureSource(
-                fetched,
-                Reply,
-                "https://openrouter.ai",
-                Local,
-                model,
-                1
-            );
+            ChatResult fetched = await ReplyTo(listener, Send(baseUrl, model, decisionSource: true));
+            fetched = WithRemoteEvidence(fetched, model);
             await Evaluate(fetched, selection, (_, _) => Answer(i < 5));
             if (i == 7)
             {
@@ -1154,38 +1208,36 @@ internal static class ModelStatsChecks
         Recent(reset, model, completed: 0, skipped: 0);
     }
 
-    private static Task<JObject> Evaluate(
-        JObject fetched,
+    private static Task<DecisionRecord> Evaluate(
+        ChatResult fetched,
         DecisionEvaluator.Selection selection,
-        Func<JObject, CancellationToken, Task<JObject>> evaluate,
+        Func<DecisionRequest, CancellationToken, Task<DecisionResult>> evaluate,
         CancellationToken interrupt = default
     ) => DecisionEvaluator.EvaluateAsync(fetched, selection, 0, evaluate, _ => { }, interrupt);
 
-    private static JObject Question(string id, string rule) =>
-        new()
-        {
-            ["id"] = id,
-            ["title"] = id,
-            ["question"] = id,
-            ["type"] = "noul",
-            ["options"] = new JArray(),
-            ["skipIf"] = rule,
-        };
+    private static DecisionQuestion Question(
+        string id,
+        string rule,
+        string type = "noul",
+        IReadOnlyList<string> options = null
+    ) => new(id, id, id, type, options ?? [], false, rule);
 
-    private static Task<JObject> Answer(bool answer) =>
+    private static Task<DecisionResult> Answer(bool answer) =>
         Task.FromResult(
-            new JObject { ["answer"] = answer, ["evaluator_model"] = "test/private-evaluator" }
+            new DecisionResult(new DecisionAnswer.YesNo(answer), "test/private-evaluator")
         );
 
-    private static Task<JObject> FailedCheck() =>
-        Task.FromException<JObject>(new InvalidOperationException("Fixture evaluator unavailable"));
+    private static Task<DecisionResult> FailedCheck() =>
+        Task.FromException<DecisionResult>(
+            new InvalidOperationException("Fixture evaluator unavailable")
+        );
 
     private static async Task CheckResetTransport(HttpListener listener, string baseUrl)
     {
         const string model = "test/first-request-reset";
-        Task<JObject> oldSuccess = Send(baseUrl, model);
+        Task<ChatResult> oldSuccess = Send(baseUrl, model);
         HttpListenerContext successful = await Receive(listener);
-        Task<JObject> oldError = Send(baseUrl, model);
+        Task<ChatResult> oldError = Send(baseUrl, model);
         HttpListenerContext failing = await Receive(listener);
         JArray reset = await Reset(Local, model);
         Check(
@@ -1211,7 +1263,7 @@ internal static class ModelStatsChecks
     private static async Task CheckConcurrentWrites(HttpListener listener, string baseUrl)
     {
         const string model = "test/concurrent";
-        Task<JObject>[] requests = Enumerable
+        Task<ChatResult>[] requests = Enumerable
             .Range(0, 20)
             .Select(_ => Send(baseUrl, model, decisionSource: true))
             .ToArray();
@@ -1222,9 +1274,9 @@ internal static class ModelStatsChecks
         }
 
         await Task.WhenAll(calls.Select(call => Respond(call, UsageReply))).WaitAsync(Deadline);
-        JObject[] responses = await Task.WhenAll(requests).WaitAsync(Deadline);
+        ChatResult[] responses = await Task.WhenAll(requests).WaitAsync(Deadline);
         Check(
-            responses.All(result => (bool?)result["success"] == true),
+            responses.All(result => result.Success),
             "Concurrent provider requests failed."
         );
         DecisionEvaluator.Selection selection = new(
@@ -1236,14 +1288,7 @@ internal static class ModelStatsChecks
                     (fetched, index) =>
                         Task.Run(async () =>
                         {
-                            DecisionEvaluator.CaptureSource(
-                                fetched,
-                                Reply,
-                                "https://openrouter.ai",
-                                Local,
-                                model,
-                                1
-                            );
+                            fetched = WithRemoteEvidence(fetched, model);
                             await Evaluate(fetched, selection, (_, _) => Answer(index < 7));
                         })
                 )
@@ -1268,13 +1313,13 @@ internal static class ModelStatsChecks
             Directory.CreateDirectory(Program.DataDir);
             const string model = "test/uncommitted";
             string statsDir = Path.Combine(Program.DataDir, "MagicPrompt");
-            Task<JObject> pending = Send(baseUrl, model, decisionSource: true);
+            Task<ChatResult> pending = Send(baseUrl, model, decisionSource: true);
             HttpListenerContext call = await Receive(listener);
             Directory.Move(statsDir, statsDir + "-unavailable");
             File.WriteAllText(statsDir, "blocks directory creation");
-            JObject fetched = await ReplyTo(call, pending);
+            ChatResult fetched = await ReplyTo(call, pending);
             Check(
-                (bool?)fetched["success"] == true,
+                fetched.Success,
                 "A stats write failure must not break usable provider generation."
             );
             Check(
@@ -1285,14 +1330,7 @@ internal static class ModelStatsChecks
             );
             File.Delete(statsDir);
             Directory.Move(statsDir + "-unavailable", statsDir);
-            DecisionEvaluator.CaptureSource(
-                fetched,
-                Reply,
-                "https://openrouter.ai",
-                Local,
-                model,
-                1
-            );
+            fetched = WithRemoteEvidence(fetched, model);
             Check(
                 await Evaluate(
                     fetched,
@@ -1327,7 +1365,8 @@ internal static class ModelStatsChecks
             concurrent["completed"].AsInt64 == 20
                 && window.Count == 20
                 && window.Count(outcome => outcome.AsBoolean) == 7,
-            "Counters and the bounded window must be durable when the database is independently reopened."
+            "Counters and the bounded window must be durable when the database "
+                + "is independently reopened."
         );
         Check(
             rows.All(row =>
@@ -1352,7 +1391,8 @@ internal static class ModelStatsChecks
                         }
                     ) && row["recent_skip_outcomes"].AsArray.All(outcome => outcome.IsBoolean)
             ),
-            "Only aggregate counters, costs, recent Boolean outcomes and reset revisions belong in model rows."
+            "Only aggregate counters, costs, recent Boolean outcomes "
+                + "and reset revisions belong in model rows."
         );
     }
 
@@ -1531,7 +1571,8 @@ internal static class ModelStatsChecks
                 && (bool?)(await Change("model/invalid", Favorite, true, "decisions"))["success"]
                     == false
                 && (bool?)(await Change("model/invalid", "instructions", true))["success"] == false,
-            "Preference mutations must reject a blank model, unsupported provider or unsupported preference."
+            "Preference mutations must reject a blank model, unsupported "
+                + "provider or unsupported preference."
         );
         bool noPersist = Program.NoPersist;
         try
@@ -1594,16 +1635,16 @@ internal static class ModelStatsChecks
         return (string)JObject.Parse(await reader.ReadToEndAsync())["model"];
     }
 
-    private static async Task<JObject> ReplyTo(
+    private static async Task<T> ReplyTo<T>(
         HttpListener listener,
-        Task<JObject> pending,
+        Task<T> pending,
         string json = Reply,
         int status = 200
     ) => await ReplyTo(await Receive(listener), pending, json, status);
 
-    private static async Task<JObject> ReplyTo(
+    private static async Task<T> ReplyTo<T>(
         HttpListenerContext call,
-        Task<JObject> pending,
+        Task<T> pending,
         string json = Reply,
         int status = 200
     )
@@ -1626,7 +1667,7 @@ internal static class ModelStatsChecks
         call.Response.Close();
     }
 
-    private static async Task ExpectCancelled(Task<JObject> pending)
+    private static async Task ExpectCancelled(Task<ChatResult> pending)
     {
         try
         {
@@ -1636,7 +1677,7 @@ internal static class ModelStatsChecks
         catch (OperationCanceledException) { }
     }
 
-    private static Task<JObject> Send(
+    private static Task<ChatResult> Send(
         string baseUrl,
         string model,
         CancellationToken token = default,
@@ -1645,7 +1686,10 @@ internal static class ModelStatsChecks
         string provider = Local
     ) =>
         LLMAPICalls.MagicPromptPhoneHomeForGeneration(
-            Request(model),
+            new ChatPrompt(
+                new BackendSchema.MessageContent { Text = "Test request secret" },
+                model
+            ),
             null,
             token,
             decisionSource,
@@ -1659,11 +1703,14 @@ internal static class ModelStatsChecks
             ["messageContent"] = new JObject { ["text"] = text },
         };
 
-    private static JObject Settings(string baseUrl, string provider = Local, int timeout = 5) =>
-        new()
-        {
-            ["success"] = true,
-            ["settings"] = new JObject
+    private static SettingsResult Settings(
+        string baseUrl,
+        string provider = Local,
+        int timeout = 5
+    ) =>
+        new(
+            true,
+            new JObject
             {
                 ["backend"] = provider,
                 ["backends"] = new JObject
@@ -1679,8 +1726,8 @@ internal static class ModelStatsChecks
                         },
                     },
                 },
-            },
-        };
+            }
+        );
 
     private static async Task<JArray> Read() => Rows(await MagicPromptAPI.GetMagicPromptStats());
 
@@ -1715,7 +1762,8 @@ internal static class ModelStatsChecks
                 && (long)row["errors"] == errors
                 && (long)row["skip_completed"] == skipCompleted
                 && (long)row["skipped"] == skipped,
-            $"Expected {provider}/{model} to have {completed} completed, {errors} errors, {skipCompleted} completed Skip If checks and {skipped} skips. Got {row}."
+            $"Expected {provider}/{model} to have {completed} completed, {errors} errors, "
+                + $"{skipCompleted} completed Skip If checks and {skipped} skips. Got {row}."
         );
         return row;
     }
@@ -1728,7 +1776,8 @@ internal static class ModelStatsChecks
         Check(
             (int?)row["recent_skip_completed"] == completed
                 && (int?)row["recent_skipped"] == skipped,
-            $"Expected {model} to have {completed} recent eligible outcomes and {skipped} recent skips. Got {row}."
+            $"Expected {model} to have {completed} recent eligible outcomes "
+                + $"and {skipped} recent skips. Got {row}."
         );
     }
 
