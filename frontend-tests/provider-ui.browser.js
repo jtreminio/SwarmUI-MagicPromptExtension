@@ -19,7 +19,7 @@ async page => {
   check(await page.locator('#input_mpmodelid').inputValue()==='local/model-b','Old provider model retained');
   await page.locator('#magicprompt_sidebar_settings_link button').click();
   await page.getByRole('tab',{name:'Instructions',exact:true}).click();
-  await page.locator('#mpImportFile').setInputFiles('Tests/instructions.fixture.json');
+  await page.locator('#mpImportFile').setInputFiles('frontend-tests/instructions.fixture.json');
   await page.getByRole('button',{name:'Imported instruction',exact:true}).click();
   check(await page.locator('#mpInstructionContent').inputValue()==='Keep imported content','Import failed');
   check(await page.getByRole('button',{name:'Cinematic 1',exact:true}).count()===1,'Import overwrote existing ID');

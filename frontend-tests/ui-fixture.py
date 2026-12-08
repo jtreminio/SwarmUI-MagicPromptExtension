@@ -14,7 +14,7 @@ SWARM = ROOT.parent.parent / 'wwwroot'
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path == '/':
-            self.path = '/Tests/ui-fixture.html'
+            self.path = '/frontend-tests/ui-fixture.html'
         super().do_GET()
 
     def translate_path(self, path):

@@ -89,7 +89,7 @@ The bundled llama.cpp/Python runtime and its startup hooks have been removed. Re
 
 ## Development
 
-See [Tests/README.md](Tests/README.md) for frontend and C# regression checks.
+For build and test commands, see the [test guide](TESTING.md).
 
 ## License and attribution
 

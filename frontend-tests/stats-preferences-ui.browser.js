@@ -7,7 +7,7 @@ async page => {
     const model = id => modal.getByRole('row', { name: new RegExp(id) });
     const action = (row, verb) => row.getByRole('button', { name: new RegExp('^' + verb + ' ') });
     const base = await page.evaluate(() => location.origin + '/');
-    await page.goto(base + 'Tests/ui-fixture.html#stats-delayed-settings');
+    await page.goto(base + 'frontend-tests/ui-fixture.html#stats-delayed-settings');
     await page.evaluate(() => {
         testStats = [{
             provider: 'openrouter', model: 'GOOGLE/MODEL-A', completed: 1, errors: 0, latency_ms: 200,

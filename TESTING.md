@@ -1,12 +1,19 @@
-Run the C# prompt parsing regression checks against an existing SwarmUI build:
+# Testing
+
+Run these commands from the extension root in a SwarmUI checkout.
+
+## C# checks
+
+The C# projects require a built SwarmUI host. The solution builds both the extension and the regression executable. Run the executable to exercise the C# checks.
 
 ```sh
+dotnet build SwarmUI-MagicPromptExtension.sln
 dotnet run --project Tests/PromptTags.csproj
 ```
 
-The default binary directory is SwarmUI's `src/bin/live_release`. Override it with `-p:SwarmBinaryDirectory=/absolute/path/to/swarm/bin` when needed. The checks compile the extension sources and use SwarmUI's actual prompt parser without calling an LLM or image backend.
+The regression executable looks for host binaries in SwarmUI's `src/bin/live_release`. To use a different host build, pass `-p:SwarmBinaryDirectory=/absolute/path/to/swarm/bin` to `dotnet run`. The checks compile the extension sources and use SwarmUI's actual prompt parser without calling an LLM or image backend.
 
-To verify per-image Skip If handling against the current SwarmUI engine source before rebuilding the host:
+Use the current SwarmUI engine source to check per-image Skip If handling before rebuilding the host.
 
 ```sh
 MP_TEST_DECISION_BATCH=1 dotnet run --project Tests/PromptTags.csproj -p:UseSwarmEngineSource=true
@@ -14,31 +21,36 @@ MP_TEST_DECISION_BATCH=1 dotnet run --project Tests/PromptTags.csproj -p:UseSwar
 
 This source-linked check intentionally replaces the engine type from the existing binary (compiler warning CS0436). The batch check verifies a silent skip on engines with `PreGenerationEventParams.SkipGeneration()` and a readable generation error on older engines. `MP_TEST_DECISION_CATALOG=1` optionally verifies the public OpenRouter model-list endpoint; it does not call inference or require an API key.
 
-Run the frontend regression checks:
+## Frontend checks
 
 ```sh
-node --test Tests/*.test.cjs
+node --test frontend-tests/*.test.cjs
 ```
 
-For browser regression checks, serve the isolated fixture (requires the parent SwarmUI checkout for Bootstrap, dropdown handlers, and theme assets):
+For browser checks, start the fixture server. It uses Bootstrap, dropdown handlers, and theme assets from the parent SwarmUI checkout.
 
 ```sh
-python3 Tests/ui-fixture.py
+python3 frontend-tests/ui-fixture.py
+```
+
+In a second terminal at the extension root, run the browser checks.
+
+```sh
 playwright-cli -s=magicprompt-tests open http://127.0.0.1:8767 --browser=chromium
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/inspector-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/dropdowns-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/model-order-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/model-style-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/settings-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/provider-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/decision-models-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/decision-library-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/decision-generate-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/decision-picker-review-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/decision-question-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/stats-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/stats-preferences-ui.browser.js
-playwright-cli -s=magicprompt-tests run-code --filename=Tests/stats-copy-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/inspector-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/dropdowns-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/model-order-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/model-style-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/settings-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/provider-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/decision-models-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/decision-library-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/decision-generate-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/decision-picker-review-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/decision-question-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/stats-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/stats-preferences-ui.browser.js
+playwright-cli -s=magicprompt-tests run-code --filename=frontend-tests/stats-copy-ui.browser.js
 ```
 
 The fixture mocks all API calls and uses a separate browser origin. It does not load or change real user settings. Checks cover instruction creation/editing, cancel, failed saves and retries, model searches and preference exclusivity, Escape handling, repeated modal cycles, prompt history actions and keyboard activation, and mobile overflow. The C# checks also cover provider migration and supported request schemas.
