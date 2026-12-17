@@ -865,11 +865,23 @@ internal static class PromptTagChecks
         );
         Equal("False", body["reasoning"]!["enabled"]!.ToString(), "OpenRouter thinking off");
         Equal("A scene", body["messages"]![1]!["content"]!.ToString(), "text request content");
+        foreach (string effort in new[] { "none", "high" })
+        {
+            var request = JObject.FromObject(
+                BackendSchema.GetSchemaType("openrouter", new() { Text = "A scene" }, "test-model", effort)
+            );
+            foreach (string field in new[] { "top_p", "temperature" })
+            {
+                Equal("False", request.ContainsKey(field).ToString(), $"OpenRouter omits {field} ({effort})");
+            }
+        }
         body = JObject.FromObject(
             BackendSchema.GetSchemaType("openaiapi", new() { Text = "A scene" }, "local", "high")
         );
         Equal("high", body["reasoning_effort"]!.ToString(), "local reasoning effort");
         Equal("8168", body["max_tokens"]!.ToString(), "local thinking budget");
+        Equal("True", (body.Value<double>("temperature") == 1.0).ToString(), "local temperature");
+        Equal("True", (body.Value<double>("top_p") == 0.9).ToString(), "local top_p");
         foreach (string retired in new[] { "ollama", "openai" })
         {
             bool rejected = false;

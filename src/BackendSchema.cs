@@ -24,11 +24,11 @@ public static class BackendSchema
         [property: JsonProperty("messages")] IReadOnlyList<ChatMessage> Messages
     )
     {
-        [JsonProperty("temperature")]
-        public double Temperature => 1.0;
+        [JsonProperty("temperature", NullValueHandling = NullValueHandling.Ignore)]
+        public double? Temperature { get; init; }
 
-        [JsonProperty("top_p")]
-        public double TopP => 0.9;
+        [JsonProperty("top_p", NullValueHandling = NullValueHandling.Ignore)]
+        public double? TopP { get; init; }
 
         [JsonProperty("stream")]
         public bool Stream => false;
@@ -142,6 +142,8 @@ public static class BackendSchema
         }
         return new ChatRequest(model, messages)
         {
+            Temperature = 1.0,
+            TopP = 0.9,
             MaxTokens = thinking switch
             {
                 "low" => 2024,
