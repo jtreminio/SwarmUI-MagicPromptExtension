@@ -587,16 +587,21 @@ public class LLMAPICalls : MagicPromptAPI
             string backend = settings.Backend.ToLowerInvariant();
             string clientProvidedInstructions = messageContent.Instructions;
 
+            string builtin = action switch
+            {
+                "generate-instruction" => "instructiongen",
+                "random-prompt" => "randomprompt",
+                _ => "prompt",
+            };
+            string builtinText = settings.Instructions?.GetText(builtin) ?? "";
             if (string.IsNullOrEmpty(clientProvidedInstructions))
             {
-                InstructionSettingsView instructions = settings.Instructions;
-                clientProvidedInstructions = action switch
-                {
-                    "generate-instruction" => instructions?.InstructionGen ?? "",
-                    "random-prompt" => instructions?.RandomPrompt ?? "",
-                    _ => instructions?.Prompt ?? "",
-                };
+                clientProvidedInstructions = builtinText;
             }
+            // Generation resolves the selected instruction and repairs after cache and filters.
+            bool repairBuiltin = settingsResponse == null
+                && clientProvidedInstructions == builtinText
+                && settings.Instructions?.ExpectsJson(builtin) == true;
             messageContent.Instructions = clientProvidedInstructions;
             messageContent.Text = $"{messageContent.Text}";
             ChatRequest requestBody;
@@ -690,7 +695,7 @@ public class LLMAPICalls : MagicPromptAPI
                             )
                             : null;
                         successfulResult = ChatResult.Succeeded(
-                            llmResponse,
+                            repairBuiltin ? JsonResponseRepair.Repair(llmResponse) : llmResponse,
                             messageContent.Audio != null,
                             decisionSource
                         );

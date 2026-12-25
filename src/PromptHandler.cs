@@ -351,6 +351,7 @@ public class PromptHandler
         bool checkDecisions = tag.Options.Decision ?? request.DefaultDecisionChecks;
         var decisions = checkDecisions ? request.Decisions : null;
         received = false;
+        bool expectsJson = false;
         string response = null;
         string error = null;
         DecisionRecord decisionMatch = null;
@@ -358,7 +359,8 @@ public class PromptHandler
         {
             var thinking = userInput.Get(_paramThinking, defVal: "none");
             var seed = userInput.Get(T2IParamTypes.Seed, -1);
-            var instructions = InstructionResolver.Resolve(
+            string instructions;
+            (instructions, expectsJson) = InstructionResolver.Resolve(
                 request.SettingsResponse.View?.Instructions,
                 userInput,
                 tag.Options.Instruction,
@@ -441,7 +443,8 @@ public class PromptHandler
         }
 
         received = true;
-        return ApplyPostFilter(response, userInput, tag.Options.InlineFilter);
+        response = ApplyPostFilter(response, userInput, tag.Options.InlineFilter);
+        return expectsJson ? JsonResponseRepair.Repair(response) : response;
     }
 
     // Older SwarmUI builds expose the event but only support refusing a generation via an error.

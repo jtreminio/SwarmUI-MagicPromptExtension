@@ -385,9 +385,31 @@ internal static class PromptTagChecks
         var instructionFixture = JObject.Parse(
             """
             {"prompt":"Write <var:mplength> words, <var:tone> tone.",
-             "custom":{"custom-description":{"title":"Describe","content":"Write <var:mplength> words, <var:tone> tone."}}}
+             "custom":{"custom-description":{"title":"Describe","json":true,"content":"Write <var:mplength> words, <var:tone> tone."}}}
             """
         );
+        var library = new InstructionSettingsView(instructionFixture);
+        foreach (string key in new[] { "custom-description", "describe", "prompt", "missing", "" })
+        {
+            var selected = InstructionResolver.ResolveContent(library, key, scopedInput);
+            Equal((key is "custom-description" or "describe").ToString(), selected.Json.ToString(),
+                $"JSON instruction lookup: {key}");
+        }
+        instructionFixture["jsonResponses"] = new JObject { ["prompt"] = true };
+        Equal("True", InstructionResolver.ResolveContent(library, "missing", scopedInput).Json.ToString(),
+            "fallback uses default JSON setting");
+
+        const string forest = """{"compositional_deconstruction":{"elements":[{"color_palette":["#152B35"]}]}""";
+        Equal(forest + "}", JsonResponseRepair.Repair(forest), "missing outer brace");
+        Equal("[{\"a\":[1,2]}]", JsonResponseRepair.Repair("[{\"a\":[1,2"), "nested closers");
+        Equal("[1 ]", JsonResponseRepair.Repair("```json\n[1,]\n```"), "fence and trailing comma");
+        const string quoted = """{"desc":"é \" },] ["}""";
+        Equal(quoted, JsonResponseRepair.Repair(quoted[..^1]), "escaped quote and literal delimiters");
+        foreach (string unchanged in new[] { quoted, "  [1, 2] ", "prose", "{", "[1,", "[1}", "[1] extra",
+            "{\"a\":", "{\"a\":\"cut off", "```json\n[invalid]\n```", "[1 2]", "[tru" })
+        {
+            Equal(unchanged, JsonResponseRepair.Repair(unchanged), "leave response intact");
+        }
         for (int i = 0; i < tokens.Count; i++)
         {
             string token = tokens[i].Groups[1].Value;
@@ -425,7 +447,7 @@ internal static class PromptTagChecks
                         key,
                         scopedInput,
                         variables
-                    ),
+                    ).Content,
                     $"scoped instruction lookup: {key}"
                 );
             }

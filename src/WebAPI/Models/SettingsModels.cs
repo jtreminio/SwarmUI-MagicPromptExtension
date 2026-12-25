@@ -47,7 +47,7 @@ internal sealed class SettingsView(JObject settings)
         ((settings[preference] as JObject)?[backend] as JArray ?? []).Values<string>();
 }
 
-internal sealed record CustomInstruction(string Id, string Title, string Content);
+internal sealed record CustomInstruction(string Id, string Title, string Content, bool Json);
 
 internal sealed class InstructionSettingsView(JToken instructions)
 {
@@ -56,7 +56,11 @@ internal sealed class InstructionSettingsView(JToken instructions)
     public string RandomPrompt => GetText("randomprompt");
     public string InstructionGen => GetText("instructiongen");
 
-    public string GetText(string id) => instructions[id]?.ToString();
+    public string GetText(string id) => instructions[id]?.Type == JTokenType.String
+        ? instructions[id].ToString() : null;
+
+    public bool ExpectsJson(string id) =>
+        (instructions["jsonResponses"] as JObject)?[id] is JValue { Value: true };
 
     public CustomInstruction FindCustom(string id) =>
         instructions["custom"]?[id] is JToken value ? ReadCustom(id, value) : null;
@@ -65,7 +69,8 @@ internal sealed class InstructionSettingsView(JToken instructions)
         (Custom?.Properties() ?? []).Select(property => ReadCustom(property.Name, property.Value));
 
     private static CustomInstruction ReadCustom(string id, JToken value) =>
-        new(id, value["title"]?.ToString(), value["content"]?.ToString());
+        new(id, value["title"]?.ToString(), value["content"]?.ToString(),
+            value["json"] is JValue { Value: true });
 }
 
 internal sealed class BackendSettingsView(JObject config)

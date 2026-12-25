@@ -21,10 +21,10 @@ public static class InstructionResolver
             instructionId,
             paramInstructions,
             variables
-        );
+        ).Content;
     }
 
-    internal static string Resolve(
+    internal static (string Content, bool Json) Resolve(
         InstructionSettingsView instructions,
         T2IParamInput userInput,
         string instructionId,
@@ -42,7 +42,7 @@ public static class InstructionResolver
         return ResolveContent(instructions, instructionKey, userInput, variables);
     }
 
-    internal static string ResolveContent(
+    internal static (string Content, bool Json) ResolveContent(
         InstructionSettingsView instructions,
         string instructionKey,
         T2IParamInput userInput,
@@ -51,24 +51,29 @@ public static class InstructionResolver
     {
         if (instructions == null)
         {
-            return SubstituteVariables(instructionKey, userInput, variables);
+            return (SubstituteVariables(instructionKey, userInput, variables), false);
         }
 
-        if (string.IsNullOrWhiteSpace(instructionKey))
+        if (!string.IsNullOrWhiteSpace(instructionKey))
         {
-            return SubstituteVariables(
-                GetDefaultInstruction(instructions),
-                userInput,
-                variables
-            );
+            var custom = instructions.FindCustom(instructionKey);
+            if (string.IsNullOrWhiteSpace(custom?.Content))
+            {
+                custom = instructions.CustomInstructions.FirstOrDefault(item =>
+                    string.Equals(item.Title, instructionKey, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(item.Content));
+            }
+            if (custom != null)
+            {
+                return (SubstituteVariables(custom.Content, userInput, variables), custom.Json);
+            }
         }
 
-        var content =
-            TryGetCustomInstructionByKey(instructions, instructionKey)
-            ?? TryGetCustomInstructionByTitle(instructions, instructionKey)
-            ?? TryGetBaseInstruction(instructions, instructionKey)
-            ?? GetDefaultInstruction(instructions);
-        return SubstituteVariables(content, userInput, variables);
+        string key = string.IsNullOrWhiteSpace(instructionKey)
+            || string.IsNullOrWhiteSpace(instructions.GetText(instructionKey))
+            ? "prompt" : instructionKey;
+        return (SubstituteVariables(instructions.GetText(key), userInput, variables),
+            instructions.ExpectsJson(key));
     }
 
     /// <summary>
@@ -142,65 +147,4 @@ public static class InstructionResolver
 
     private static InstructionSettingsView GetInstructionsObject() =>
         SessionSettings.ReadMagicPromptSettings().View?.Instructions;
-
-    private static string GetDefaultInstruction(InstructionSettingsView instructions)
-    {
-        Logs.Debug(
-            "MagicPromptExtension.InstructionResolver: using default \"prompt\" instruction"
-        );
-        return instructions.Prompt;
-    }
-
-    private static string TryGetCustomInstructionByKey(
-        InstructionSettingsView instructions,
-        string key
-    )
-    {
-        CustomInstruction instruction = instructions.FindCustom(key);
-        if (string.IsNullOrWhiteSpace(instruction?.Content))
-        {
-            return null;
-        }
-
-        Logs.Debug(
-            "MagicPromptExtension.InstructionResolver: using custom instruction "
-                + $"\"{instruction.Title}\" (matched by key)"
-        );
-        return instruction.Content;
-    }
-
-    private static string TryGetCustomInstructionByTitle(
-        InstructionSettingsView instructions,
-        string titleToMatch
-    )
-    {
-        foreach (CustomInstruction instruction in instructions.CustomInstructions)
-        {
-            if (!string.Equals(instruction.Title, titleToMatch, StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrWhiteSpace(instruction.Content))
-            {
-                continue;
-            }
-
-            Logs.Debug(
-                "MagicPromptExtension.InstructionResolver: using custom instruction "
-                    + $"\"{instruction.Title}\" (matched by title)"
-            );
-            return instruction.Content;
-        }
-
-        return null;
-    }
-
-    private static string TryGetBaseInstruction(InstructionSettingsView instructions, string key)
-    {
-        string baseContent = instructions.GetText(key);
-        if (string.IsNullOrWhiteSpace(baseContent))
-        {
-            return null;
-        }
-
-        Logs.Debug($"MagicPromptExtension.InstructionResolver: using base instruction \"{key}\"");
-        return baseContent;
-    }
 }

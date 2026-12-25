@@ -425,7 +425,7 @@ Object.assign(MP, {
 
 function mpInstructionEntries(settings = mpCurrentSettings()) {
     const entries = new Map([
-        ...Object.entries(MP_BUILTINS).map(([id, title]) => [id, { title, content: settings.instructions[id] || '', tooltip: '' }]),
+        ...Object.entries(MP_BUILTINS).map(([id, title]) => [id, { title, content: settings.instructions[id] || '', json: settings.instructions.jsonResponses?.[id] === true, tooltip: '' }]),
         ...Object.entries(settings.instructions.custom).filter(([, instruction]) => instruction && !instruction.deleted)
     ]);
     const order = Array.isArray(settings.instructionOrder) ? settings.instructionOrder : [];
@@ -616,6 +616,8 @@ function initSettingsModal() {
             <div class="mp-library"><div class="mp-library-sidebar"><label class="visually-hidden" for="mpInstructionSearch">Search instructions</label><input type="search" class="form-control" id="mpInstructionSearch" placeholder="Search instructions"><div id="mpInstructionList" class="mp-instruction-list" aria-label="Instructions"></div></div>
               <div class="mp-editor"><label class="mp-field" for="mpInstructionTitle">Name<input class="form-control" id="mpInstructionTitle"></label>
                 <label class="mp-field" for="mpInstructionTooltip">Description<input class="form-control" id="mpInstructionTooltip" placeholder="Optional description"></label>
+                <label><input type="checkbox" id="mpInstructionJson"> JSON response</label>
+                <p class="mp-muted">Repair missing closing braces or brackets, trailing commas, and code fences. Unrepairable replies stay unchanged.</p>
                 <label class="mp-field mp-content-field" for="mpInstructionContent">System prompt<textarea class="form-control" id="mpInstructionContent" rows="12" spellcheck="false"></textarea></label>
                 <div class="mp-toolbar"><button type="button" class="basic-button" id="mpExportInstruction">Export</button><button type="button" class="basic-button mp-danger" id="mpDeleteInstruction">Delete</button></div>
                 <details class="mp-ai-generator"><summary>Draft with AI</summary><label class="mp-field" for="mpInstructionBrief">Describe the instruction<textarea class="form-control" id="mpInstructionBrief" rows="3"></textarea></label><button type="button" class="basic-button" id="mpGenerateInstruction">Generate draft</button><p class="mp-muted">Uses your saved provider and default model. Review the generated text before saving.</p></details>
@@ -852,11 +854,15 @@ function mpRenderModelPreferences(settings, modelId, favoritesId, blockedId) {
 function mpCaptureInstruction() {
     if (!mpSettingsDraft) return;
     const content = document.getElementById('mpInstructionContent').value;
-    if (MP_BUILTINS[mpEditingInstruction]) mpSettingsDraft.instructions[mpEditingInstruction] = content;
+    const json = document.getElementById('mpInstructionJson').checked;
+    if (MP_BUILTINS[mpEditingInstruction]) {
+        mpSettingsDraft.instructions[mpEditingInstruction] = content;
+        (mpSettingsDraft.instructions.jsonResponses ??= {})[mpEditingInstruction] = json;
+    }
     else if (mpSettingsDraft.instructions.custom[mpEditingInstruction]) {
         Object.assign(mpSettingsDraft.instructions.custom[mpEditingInstruction], {
             title: document.getElementById('mpInstructionTitle').value.trim(),
-            tooltip: document.getElementById('mpInstructionTooltip').value.trim(), content,
+            tooltip: document.getElementById('mpInstructionTooltip').value.trim(), content, json,
             updated: new Date().toISOString()
         });
     }
@@ -971,6 +977,7 @@ function mpRenderInstruction() {
     document.getElementById('mpInstructionTitle').disabled = builtin;
     document.getElementById('mpInstructionTooltip').value = instruction.tooltip || '';
     document.getElementById('mpInstructionTooltip').disabled = builtin;
+    document.getElementById('mpInstructionJson').checked = instruction.json === true;
     document.getElementById('mpInstructionContent').value = instruction.content || '';
     document.getElementById('mpDeleteInstruction').hidden = builtin;
 }
@@ -1223,7 +1230,7 @@ async function importCustomInstructions(file) {
     for (const instruction of entries) {
         if (!instruction || typeof instruction.title !== 'string' || typeof instruction.content !== 'string' || !instruction.title.trim() || !instruction.content.trim()) continue;
         const id = `custom-${Date.now()}-${count++}-${Math.random().toString(36).slice(2, 8)}`;
-        mpSettingsDraft.instructions.custom[id] = { id, title: instruction.title, content: instruction.content, tooltip: typeof instruction.tooltip === 'string' ? instruction.tooltip : '', categories: ['prompt'], created: new Date().toISOString() };
+        mpSettingsDraft.instructions.custom[id] = { id, title: instruction.title, content: instruction.content, json: instruction.json === true, tooltip: typeof instruction.tooltip === 'string' ? instruction.tooltip : '', categories: ['prompt'], created: new Date().toISOString() };
     }
     if (!count) throw new Error('No valid instructions found.');
     renderInstructionList(); mpSettingsStatus(`Imported ${count} instructions. Save to keep them.`);

@@ -50,8 +50,15 @@ async page => {
   await page.getByRole('button',{name:'New instruction',exact:true}).click();
   await page.locator('#mpInstructionTitle').fill('Browser regression');
   await page.locator('#mpInstructionContent').fill('Preserve this exact custom instruction.');
+  const json = page.locator('#mpInstructionJson');
+  check(!await json.isChecked(),'JSON repair should default off');
+  await json.check();
   const instructionList = page.locator('#mpInstructionList');
   const choices = instructionList.locator('.mp-instruction-choice');
+  await choices.filter({hasText:'Default prompt'}).click();
+  check(!await json.isChecked(),'JSON setting leaked to default');
+  await choices.filter({hasText:'Browser regression'}).click();
+  check(await json.isChecked(),'JSON setting lost on instruction switch');
   const cinematicHandle = instructionList.getByRole('button',{name:/^Move Cinematic 1 \(/});
   await cinematicHandle.dragTo(instructionList.getByRole('button',{name:'Default prompt',exact:true}), {targetPosition:{x:10,y:4}});
   check(await choices.first().textContent() === 'Cinematic 1','Drag did not put the custom instruction above the built-ins');
@@ -86,7 +93,7 @@ async page => {
   await page.locator('#settingsModal').waitFor({state:'hidden'});
   await page.waitForFunction(()=>document.querySelectorAll('.modal-backdrop').length===0);
   check(await page.locator('.modal-backdrop').count()===0,'Backdrop remained after save');
-  check(await page.evaluate(()=>Object.values(testSettings.instructions.custom).some(i=>i.title==='Browser regression'&&i.content==='Preserve this exact custom instruction.')),'Instruction not persisted');
+  check(await page.evaluate(()=>Object.values(testSettings.instructions.custom).some(i=>i.title==='Browser regression'&&i.json===true&&i.content==='Preserve this exact custom instruction.')),'Instruction not persisted');
   const picker = page.locator('#input_mpinstructions');
   check(await picker.locator('option').first().getAttribute('value') === 'custom-0','Saved order missing from Generate');
   check(await picker.inputValue() === 'custom-2','Reordering switched the active Generate instruction');
